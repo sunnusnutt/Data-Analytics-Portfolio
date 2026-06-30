@@ -20,3 +20,8 @@ To view the dashboard:
 3. The interactive dashboard will launch locally, allowing you to explore the simulation results.
 
 > **Note:** The dashboard is designed for local viewing and may not render correctly when previewed directly on GitHub.
+
+
+![Dashboard Preview](dashboard_preview.png)
+> <img width="1257" height="707" alt="스크린샷 2026-06-30 오후 11 29 11" src="https://github.com/user-attachments/assets/ab2e69f7-2195-46cc-b59f-95312b15e728" />
+
