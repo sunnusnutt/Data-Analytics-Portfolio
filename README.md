@@ -1,5 +1,3 @@
-# Data-Analytics-Portfolio
-
 # Sunyoung Hwang | Statistics & Data Analytics Portfolio
 
 Welcome to my data analytics portfolio. I am a Master's student in Statistics at Ewha Womans University with interdisciplinary training in economics and computer science. My work focuses on statistical modeling, machine learning, causal inference, official statistics, and data-driven policy analysis.
