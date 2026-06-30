@@ -22,6 +22,6 @@ To view the dashboard:
 > **Note:** The dashboard is designed for local viewing and may not render correctly when previewed directly on GitHub.
 
 
-![Dashboard Preview](dashboard_preview.png)
+![Dashboard Preview]
 > <img width="1257" height="707" alt="스크린샷 2026-06-30 오후 11 29 11" src="https://github.com/user-attachments/assets/ab2e69f7-2195-46cc-b59f-95312b15e728" />
 
