@@ -57,20 +57,11 @@ This ensures that censored observations are appropriately accounted for during g
 
 Censoring-Aware-Causal-Structure-Learning/
 │
-├── data/ # Simulated and processed datasets
-├── src/
-│ ├── ipcw.R / ipcw.py # IPCW estimation
-│ ├── dbn.R / dbn.py # Dynamic Bayesian Network model
-│ ├── score.R / score.py # IPCW-adjusted score function
-│ └── utils.R / utils.py # Utility functions
+├── code/
+│ ├── IPCW_DBN_260605_geeglm.Rmd # Simulation study with IPCW-DBN framework
+│ ├── IPCW_realdata_potassium.Rmd # Real data analysis (Potassium dataset)
 │
-├── experiments/
-│ ├── simulation_study.R / .py
-│ ├── real_data_analysis.R / .py
-│
-├── results/
-│ ├── figures/
-│ └── tables/
+├── Description_poster.pdf # Project description / poster summary
 │
 └── README.Rmd
 
@@ -118,17 +109,18 @@ Model performance is evaluated using:
 
 ---
 
-6. Interpretation
+# 6. Interpretation
 
 The proposed IPCW-DBN framework provides a principled way to correct for censoring bias in causal structure learning.
 
 
 Key insights:
 
-IPCW corrects selection bias induced by informative censoring
-Structure learning is reformulated as a weighted likelihood optimization problem
-Performance gains are most significant under strong censoring mechanisms
-8. Limitations and Future Work
+- IPCW corrects selection bias induced by informative censoring
+- Structure learning is reformulated as a weighted likelihood optimization problem
+- Performance gains are most significant under strong censoring mechanisms
+
+# 8. Limitations and Future Work
 Extension to nonlinear causal structures
 Theoretical guarantees under high-dimensional settings
 Improved IPCW estimation under model misspecification
