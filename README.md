@@ -7,12 +7,12 @@ I am a Master's student in Statistics at Ewha Womans University with interdiscip
 
 My work focuses on
 
-• Statistical Modeling
-• Machine Learning
-• Causal Inference
-• Official Statistics
-• Data Visualization
-• Evidence-based Policy Analysis
+- Statistical Modeling
+- Machine Learning
+- Causal Inference
+- Official Statistics
+- Data Visualization
+- Evidence-based Policy Analysis
 
 This repository showcases selected research and analytical projects demonstrating statistical methodology development, predictive modeling, and interactive visualization.
 
