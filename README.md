@@ -1,3 +1,4 @@
+
 # Sunyoung Hwang
 ### Statistics & Data Analytics Portfolio
 
@@ -33,6 +34,8 @@ Due to confidentiality agreements, projects completed during internships at the 
 - Jupyter Notebook
 - Final report
 
+<img width="670" height="274" alt="스크린샷 2026-07-01 오전 12 10 04" src="https://github.com/user-attachments/assets/50df6260-c2f9-461c-87bf-f349505abe5e" />
+
 ---
 
 ### 📊 Stabilizing Measurement Frameworks under Poor Overlap
@@ -46,6 +49,8 @@ Due to confidentiality agreements, projects completed during internships at the 
 - Source code
 - Interactive dashboard
 - Project summary poster
+
+<img width="1257" height="707" alt="스크린샷 2026-06-30 오후 11 29 11" src="https://github.com/user-attachments/assets/73fbdb83-94ef-4e4b-9658-6220f751fead" />
 
 ---
 
@@ -61,5 +66,7 @@ Due to confidentiality agreements, projects completed during internships at the 
 **Contents**
 - Source code
 - Project summary poster
+
+<img width="547" height="249" alt="스크린샷 2026-07-01 오전 12 15 52" src="https://github.com/user-attachments/assets/2566adfa-eed4-44fa-a8fc-41447a09eaab" />
 
 ---
