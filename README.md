@@ -8,6 +8,19 @@ This repository contains selected academic projects that demonstrate my experien
 
 ## Featured Projects
 
+### 🏢 Building Energy Prediction
+**Keywords:** Machine Learning · Prediction · Energy Analytics · Policy Analysis
+
+- Developed machine learning models to predict energy consumption in high energy-use buildings using national survey data.
+- Compared predictive models and identified major drivers of energy demand.
+- Demonstrated how predictive analytics can support evidence-based energy policy and planning.
+
+**Contents**
+- Jupyter Notebook
+- Final report
+
+---
+
 ### 📊 Stabilizing Measurement Frameworks under Poor Overlap
 **Keywords:** Causal Inference · TMLE · DML · AIPW · Simulation · Interactive Dashboard
 
@@ -22,18 +35,7 @@ This repository contains selected academic projects that demonstrate my experien
 
 ---
 
-### 🏢 Building Energy Prediction
-**Keywords:** Machine Learning · Prediction · Energy Analytics · Policy Analysis
 
-- Developed machine learning models to predict energy consumption in high energy-use buildings using national survey data.
-- Compared predictive models and identified major drivers of energy demand.
-- Demonstrated how predictive analytics can support evidence-based energy policy and planning.
-
-**Contents**
-- Jupyter Notebook
-- Final report
-
----
 
 ### 📈 Censoring-Aware Causal Structure Learning
 **Keywords:** Bayesian Networks · Longitudinal Data · Informative Censoring
@@ -44,6 +46,6 @@ This repository contains selected academic projects that demonstrate my experien
 
 **Contents**
 - Source code
-- Research poster
+- Project summary poster
 
 ---
