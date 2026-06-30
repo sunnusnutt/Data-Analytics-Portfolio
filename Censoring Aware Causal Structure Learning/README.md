@@ -56,15 +56,14 @@ This ensures that censored observations are appropriately accounted for during g
 # 3. Repository Structure
 
 Censoring-Aware-Causal-Structure-Learning/
-│
+
 ├── code/
-│ ├── IPCW_DBN_260605_geeglm.Rmd # Simulation study with IPCW-DBN framework
-│ ├── IPCW_realdata_potassium.Rmd # Real data analysis (Potassium dataset)
+│   ├── IPCW_DBN_260605_geeglm.Rmd        # Simulation study with IPCW-DBN framework
+│   ├── IPCW_realdata_potassium.Rmd        # Real data analysis (Potassium dataset)
 │
-├── Description_poster.pdf # Project description / poster summary
+├── Description_poster.pdf                # Project description / poster summary
 │
 └── README.Rmd
-
 
 
 ---
