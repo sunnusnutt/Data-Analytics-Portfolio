@@ -1,0 +1,1544 @@
+---
+title: "IPCW_realdata — Serum Potassium (C_K_cat)"
+author: "Sunyoung Hwang"
+date: "2026-06-09"
+output: word_document
+---
+
+실제 데이터에서는 "정답 HR"이 없으므로,
+
+Standard DBN → MSM  
+IPCW-DBN → MSM  
+
+치료변수: 혈청 칼륨 카테고리 (`C_K_cat`, 5 levels: 1~5, reference = level 3)  
+Clinically known risk factors (EPI_CR, HG, SBP, C_ALB 등) 포함 여부 비교
+
+변수 설명  
+- `AGE_N`    : 연령  
+- `GENDER`   : 성별  
+- `MH_DM`    : 당뇨병  
+- `MH_C`     : 심혈관질환 (BMI 분석의 MH_CAD에 대응)  
+- `MH_HTN`   : 고혈압  
+- `C_SMK_B0` : 흡연력 (baseline)  
+- `EPI_CR`   : CKD-EPI (Cr) — eGFR  
+- `HG`       : 헤모글로빈 (빈혈 지표)  
+- `SBP`      : 수축기 혈압  
+- `C_ALB`    : 혈청 알부민  
+- `C_K`      : 혈청 칼륨 (연속형)  
+- `C_K_cat`  : 혈청 칼륨 카테고리 (치료변수, 5 levels)  
+- `C_ACEI1`  : ACE inhibitor 사용  
+- `C_ARB1`   : ARB 사용  
+- `C_DIU1`   : 이뇨제 사용  
+
+```{r setup, message=FALSE, warning=FALSE}
+require(dplyr)
+require(bnlearn)
+require(ranger)
+require(survival)
+require(nnet)
+require(ggplot2)
+require(gridExtra)
+require(grid)
+
+source("/Users/sunnusnutt/Desktop/26-1/보건통계학회/KNOW_CKD_250520/final_code/functions_KNOWCKD.R")
+load("/Users/sunnusnutt/Desktop/26-1/보건통계학회/KNOW_CKD_250520/final_rdata/DATA_KNOWCKD_COX_P25.RDATA")
+# ckd.k1: 12893 x 40, C_K_cat levels: 1~5 (reference = 3)
+```
+
+## extractHR 헬퍼 함수
+```{r}
+extractHR <- function(model, digits = 3) {
+  s   <- summary(model)$coefficients
+  ci  <- exp(confint(model))
+  out <- data.frame(
+    HR    = round(exp(s[, "coef"]),  digits),
+    lower = round(ci[, 1],           digits),
+    upper = round(ci[, 2],           digits),
+    p     = round(s[, "Pr(>|z|)"],   digits),
+    row.names = rownames(s)
+  )
+  print(out)
+  invisible(out)
+}
+```
+
+## DBN score 함수
+```{r}
+mixed_ipcw_bic <- function(node, parents, data, args) {
+
+  w     <- args$ipcw_weights
+  n_eff <- (sum(w)^2) / sum(w^2)
+  y     <- data[[node]]
+
+  if (length(parents) == 0) {
+    X <- matrix(1, nrow = nrow(data), ncol = 1)
+    colnames(X) <- "(Intercept)"
+  } else {
+    form <- as.formula(paste(node, "~", paste(parents, collapse = " + ")))
+    X    <- model.matrix(form, data = data)
+  }
+
+  if (is.numeric(y)) {
+    fit <- tryCatch(lm.wfit(x = X, y = y, w = w), error = function(e) NULL)
+    if (is.null(fit)) return(-Inf)
+    resid  <- fit$residuals
+    sigma2 <- sum(w * resid^2) / sum(w)
+    if (!is.finite(sigma2) || sigma2 <= 0) return(-Inf)
+    ll <- -0.5 * sum(w * (log(2 * pi * sigma2) + resid^2 / sigma2))
+    k  <- ncol(X) + 1
+
+  } else if (is.factor(y) && nlevels(y) == 2) {
+    y01 <- as.integer(y == levels(y)[2])
+    fit <- tryCatch(
+      suppressWarnings(glm.fit(x = X, y = y01, weights = w, family = binomial())),
+      error = function(e) NULL
+    )
+    if (is.null(fit)) return(-Inf)
+    p  <- pmin(pmax(fit$fitted.values, 1e-8), 1 - 1e-8)
+    ll <- sum(w * (y01 * log(p) + (1 - y01) * log(1 - p)))
+    k  <- ncol(X)
+
+  } else if (is.factor(y) && nlevels(y) > 2) {
+    df   <- data.frame(.y = y, data[, parents, drop = FALSE])
+    form <- if (length(parents) == 0) .y ~ 1 else
+      as.formula(paste(".y ~", paste(parents, collapse = " + ")))
+    fit <- tryCatch(
+      suppressWarnings(nnet::multinom(form, data = df, weights = w, trace = FALSE)),
+      error = function(e) NULL
+    )
+    if (is.null(fit)) return(-Inf)
+    ll_obj <- tryCatch(logLik(fit), error = function(e) NULL)
+    if (is.null(ll_obj)) return(-Inf)
+    ll <- as.numeric(ll_obj)
+    k  <- attr(ll_obj, "df")
+
+  } else {
+    return(-Inf)
+  }
+
+  score <- ll - 0.5 * k * log(n_eff)
+  return(score)
+}
+```
+
+## 시각화 함수 — ggplot2 기반
+```{r}
+plot_dbn_timeline <- function(bn, title = "") {
+
+  arcs_mat   <- as.data.frame(arcs(bn), stringsAsFactors = FALSE)
+
+  baseline_v <- c("AGE_N", "GENDER", "MH_DM", "MH_C", "MH_HTN", "C_SMK_B0")
+  lag_v      <- c("EPI_CR_L", "HG_L", "SBP_L", "C_ALB_L", "C_K_cat_L")
+  curr_v     <- c("EPI_CR",   "HG",   "SBP",   "C_ALB",   "C_K_cat")
+
+  n_row <- length(lag_v)  # 5개 행
+
+  node_pos <- data.frame(
+    node = c(baseline_v, lag_v, curr_v),
+    x    = c(rep(1, length(baseline_v)),
+             rep(3, length(lag_v)),
+             rep(5, length(curr_v))),
+    y    = c(rep(NA, length(baseline_v)),
+             n_row:1,
+             n_row:1),
+    stringsAsFactors = FALSE
+  )
+  node_pos$y[node_pos$node %in% baseline_v] <-
+    seq(0.5, n_row + 0.5, length.out = length(baseline_v))
+
+  if (nrow(arcs_mat) > 0) {
+    edges <- merge(arcs_mat, node_pos, by.x = "from", by.y = "node")
+    names(edges)[names(edges) == "x"] <- "x_from"
+    names(edges)[names(edges) == "y"] <- "y_from"
+    edges <- merge(edges, node_pos, by.x = "to", by.y = "node")
+    names(edges)[names(edges) == "x"] <- "x_to"
+    names(edges)[names(edges) == "y"] <- "y_to"
+
+    OFFSET <- 0.55
+    edges <- edges %>%
+      mutate(
+        dx   = x_to - x_from,
+        dy   = y_to - y_from,
+        dist = sqrt(dx^2 + dy^2),
+        x0   = x_from + OFFSET * dx / dist,
+        y0   = y_from + OFFSET * dy / dist,
+        x1   = x_to   - OFFSET * dx / dist,
+        y1   = y_to   - OFFSET * dy / dist
+      )
+  }
+
+  p <- ggplot() +
+    annotate("text", x = 1, y = n_row + 1.1, label = "Baseline",
+             fontface = "bold", size = 3.8) +
+    annotate("text", x = 3, y = n_row + 1.1, label = "Lag (t-1)",
+             fontface = "bold", size = 3.8) +
+    annotate("text", x = 5, y = n_row + 1.1, label = "Current (t)",
+             fontface = "bold", size = 3.8) +
+    geom_vline(xintercept = c(2, 4), linetype = "dashed",
+               colour = "grey80", linewidth = 0.4) +
+    geom_text(data = node_pos,
+              aes(x = x, y = y, label = node),
+              size = 3.3) +
+    { if (nrow(arcs_mat) > 0)
+        geom_segment(data = edges,
+                     aes(x = x0, y = y0, xend = x1, yend = y1),
+                     arrow     = arrow(length = unit(0.18, "cm"), type = "closed"),
+                     linewidth = 0.45,
+                     colour    = "grey20")
+    } +
+    scale_x_continuous(limits = c(0, 6.2), expand = c(0, 0)) +
+    scale_y_continuous(limits = c(0, n_row + 1.6), expand = c(0, 0)) +
+    labs(title = title) +
+    theme_void() +
+    theme(
+      plot.title   = element_text(face = "bold", size = 13,
+                                  hjust = 0.5, margin = margin(b = 6)),
+      plot.margin  = margin(10, 10, 10, 10),
+      panel.border = element_rect(colour = "grey85", fill = NA, linewidth = 0.5)
+    )
+  p
+}
+```
+
+# STEP 1. DBN 학습 데이터 준비
+
+`C_ACEI1`, `C_ARB1`, `C_DIU1`은 이진 처방 변수로,  
+DBN 구조 학습에는 포함하지 않고 MSM 공변량으로만 사용합니다.
+```{r}
+dbn_dat <- ckd.k1 %>%
+  select(
+    ID1, visit,
+    # baseline
+    AGE_N, GENDER, MH_DM, MH_C, MH_HTN, C_SMK_B0,
+    # time-varying current
+    EPI_CR, HG, SBP, C_ALB, C_K_cat,
+    # time-varying lag
+    EPI_CR_L, HG_L, SBP_L, C_ALB_L, C_K_cat_L,
+    # 처방 변수 (MSM용)
+    C_ACEI1, C_ARB1, C_DIU1,
+    dropout
+  ) %>%
+  mutate(uncens = factor(1 - dropout))
+
+# C_K_cat level 확인: reference = 3 (normokalaemia)
+cat("C_K_cat levels:", paste(levels(dbn_dat$C_K_cat), collapse = ", "), "\n")
+cat("Distribution:\n")
+print(table(dbn_dat$C_K_cat))
+```
+
+# STEP 2. IPCW 계산
+```{r}
+# Denominator: 공변량 전체 조건부 비탈락 확률 (Random Forest)
+fit_den <- ranger(
+  uncens ~
+    AGE_N + GENDER + MH_DM + MH_C + MH_HTN + C_SMK_B0 +
+    EPI_CR_L + HG_L + SBP_L + C_ALB_L + C_K_cat_L +
+    EPI_CR   + HG   + SBP   + C_ALB   + C_K_cat,
+  data          = dbn_dat,
+  probability   = TRUE,
+  num.trees     = 500,
+  min.node.size = 20
+)
+p_den <- predict(fit_den, data = dbn_dat)$predictions[, "1"]
+
+# Numerator: 시간만 조건부 (marginal)
+fit_num <- glm(uncens ~ visit, data = dbn_dat, family = binomial())
+p_num   <- predict(fit_num, type = "response")
+
+# 누적곱 → SW, 99th percentile truncation
+dbn_dat <- dbn_dat %>%
+  mutate(
+    p_den = pmax(p_den, 1e-4),
+    p_num = pmax(p_num, 1e-4)
+  ) %>%
+  arrange(ID1, visit) %>%
+  group_by(ID1) %>%
+  mutate(
+    prob_den = cumprod(p_den),
+    prob_num = cumprod(p_num),
+    sw       = prob_num / prob_den
+  ) %>%
+  ungroup() %>%
+  mutate(sw_trunc = pmin(sw, quantile(sw, 0.99, na.rm = TRUE)))
+
+summary(dbn_dat$sw_trunc)
+```
+
+# STEP 3. DBN 학습용 데이터 및 Blacklist 구성
+```{r}
+dbn_score <- dbn_dat %>%
+  select(
+    AGE_N, GENDER, MH_DM, MH_C, MH_HTN, C_SMK_B0,
+    EPI_CR_L, HG_L, SBP_L, C_ALB_L, C_K_cat_L,
+    EPI_CR,   HG,   SBP,   C_ALB,   C_K_cat
+  )
+
+baseline_vars <- c("AGE_N", "GENDER", "MH_DM", "MH_C", "MH_HTN", "C_SMK_B0")
+lag_vars      <- c("EPI_CR_L", "HG_L", "SBP_L", "C_ALB_L", "C_K_cat_L")
+current_vars  <- c("EPI_CR",   "HG",   "SBP",   "C_ALB",   "C_K_cat")
+
+# (1) baseline으로 들어오는 화살표 금지
+bl1 <- expand.grid(from = c(lag_vars, current_vars), to = baseline_vars,
+                   stringsAsFactors = FALSE)
+# (2) current → lag 금지 (시간 역전)
+bl2 <- expand.grid(from = current_vars, to = lag_vars,
+                   stringsAsFactors = FALSE)
+
+blacklist <- bind_rows(bl1, bl2) %>% distinct()
+```
+
+# STEP 4. Standard DBN (weight = 1)
+```{r}
+fit_naive <- hc(
+  dbn_score,
+  score     = "custom-score",
+  fun       = mixed_ipcw_bic,
+  args      = list(ipcw_weights = rep(1, nrow(dbn_score))),
+  blacklist = blacklist
+)
+```
+
+# STEP 5. IPCW-DBN (truncated stabilized weight)
+```{r}
+fit_ipcw <- hc(
+  dbn_score,
+  score     = "custom-score",
+  fun       = mixed_ipcw_bic,
+  args      = list(ipcw_weights = dbn_dat$sw_trunc),
+  blacklist = blacklist
+)
+```
+
+# STEP 6. Adjustment set 추출
+```{r}
+adj_naive <- setdiff(unique(ancestors(fit_naive, "C_K_cat")), "C_K_cat")
+adj_ipcw  <- setdiff(unique(ancestors(fit_ipcw,  "C_K_cat")), "C_K_cat")
+
+cat("Standard DBN adjustment set:\n"); print(adj_naive)
+cat("IPCW-DBN adjustment set:\n");     print(adj_ipcw)
+```
+
+# STEP 7. MSM 적합
+
+`C_ACEI1`, `C_ARB1`, `C_DIU1`은 칼륨에 직접 영향을 주는  
+처방 변수이므로 Exposure 모델의 분모에 추가합니다.
+```{r}
+# Standard DBN adjustment set
+# 처방 변수를 분모에 추가 (칼륨-처방 혼란 보정)
+adj_naive_msm <- unique(c(adj_naive, "C_ACEI1", "C_ARB1", "C_DIU1"))
+
+msm_naive <- ckd.coxmsm(
+  type         = "K",
+  A            = "C_K_cat",
+  X            = NULL,
+  Exposure.den = adj_naive_msm,
+  Exposure.num = intersect(adj_naive, c("AGE_N", "GENDER")),
+  Dropout.den  = adj_naive_msm,
+  Dropout.num  = c("AGE_N", "GENDER")
+)
+
+# IPCW-DBN adjustment set
+adj_ipcw_msm <- unique(c(adj_ipcw, "AGE_N", "GENDER",
+                          "C_ACEI1", "C_ARB1", "C_DIU1"))
+
+msm_ipcw <- ckd.coxmsm(
+  type         = "K",
+  A            = "C_K_cat",
+  X            = intersect(adj_ipcw, c("HG", "EPI_CR", "C_ALB",
+                                        "AGE_N", "GENDER")),
+  Exposure.den = adj_ipcw_msm,
+  Exposure.num = c("AGE_N", "GENDER"),
+  Dropout.den  = adj_ipcw_msm,
+  Dropout.num  = c("AGE_N", "GENDER")
+)
+```
+
+# STEP 8. 결과 비교
+```{r}
+cat("=== Standard DBN + MSM ===\n")
+extractHR(msm_naive)
+
+cat("\n=== IPCW-DBN + MSM ===\n")
+extractHR(msm_ipcw)
+```
+
+# STEP 8-1. HR Forest Plot
+```{r}
+extract_hr_df <- function(model, method_label) {
+  s  <- summary(model)$coefficients
+  ci <- confint(model)
+  data.frame(
+    term   = rownames(s),
+    HR     = exp(s[, "coef"]),
+    lower  = exp(ci[, 1]),
+    upper  = exp(ci[, 2]),
+    p      = s[, "Pr(>|z|)"],
+    method = method_label,
+    stringsAsFactors = FALSE
+  )
+}
+
+hr_naive <- extract_hr_df(msm_naive, "Standard DBN")
+hr_ipcw  <- extract_hr_df(msm_ipcw,  "IPCW-DBN")
+hr_all   <- bind_rows(hr_naive, hr_ipcw)
+```
+
+```{r fig.width=8, fig.height=5}
+# C_K_cat level 레이블 (reference = 3, normokalaemia)
+k_label_map <- c(
+  "C_K_cat1" = "K cat 1\n(severe hypo)",
+  "C_K_cat2" = "K cat 2\n(mild hypo)",
+  "C_K_cat4" = "K cat 4\n(mild hyper)",
+  "C_K_cat5" = "K cat 5\n(severe hyper)"
+)
+
+hr_plot <- hr_all %>%
+  mutate(
+    label  = ifelse(term %in% names(k_label_map),
+                    k_label_map[term], term),
+    # C_K_cat 관련 term만 표시 (공변량 제외)
+    is_k   = term %in% names(k_label_map),
+    sig    = ifelse(p < 0.05, "p < 0.05", "p >= 0.05"),
+    method = factor(method, levels = c("Standard DBN", "IPCW-DBN"))
+  ) %>%
+  filter(is_k)   # K 카테고리 term만 forest plot
+
+x_lo <- max(min(hr_plot$lower, na.rm = TRUE), 0.1)
+x_hi <- min(max(hr_plot$upper, na.rm = TRUE), 8.0)
+
+ggplot(hr_plot,
+       aes(x = HR, y = label, colour = method, shape = sig)) +
+
+  geom_vline(xintercept = 1, linetype = "dashed",
+             colour = "grey50", linewidth = 0.5) +
+  geom_linerange(aes(xmin = lower, xmax = upper),
+                 position = position_dodge(width = 0.55),
+                 linewidth = 0.6) +
+  geom_point(position = position_dodge(width = 0.55),
+             size = 2.8) +
+
+  scale_x_log10(
+    limits = c(x_lo, x_hi),
+    breaks = c(0.25, 0.5, 1, 2, 4),
+    labels = c("0.25", "0.5", "1", "2", "4")
+  ) +
+  scale_colour_manual(
+    values = c("Standard DBN" = "#2C6FAC", "IPCW-DBN" = "#C0392B")
+  ) +
+  scale_shape_manual(
+    values = c("p < 0.05" = 16, "p >= 0.05" = 1)
+  ) +
+
+  labs(
+    title  = "Hazard Ratios from MSM-Cox\n(reference: K category 3, normokalaemia)",
+    x      = "Hazard Ratio (log scale, 95% CI)",
+    y      = NULL,
+    colour = "Method",
+    shape  = "Significance"
+  ) +
+  theme_bw(base_size = 11) +
+  theme(
+    plot.title       = element_text(face = "bold", size = 12, hjust = 0.5),
+    legend.position  = "bottom",
+    legend.box       = "horizontal",
+    panel.grid.minor = element_blank(),
+    axis.text.y      = element_text(size = 10)
+  )
+```
+```{r fig.width=8, fig.height=5}
+library(dplyr)
+library(ggplot2)
+library(ggtext)
+
+#--------------------------------------------------
+# Label mapping
+#--------------------------------------------------
+
+k_label_map <- c(
+  "C_K_cat1" =
+    "K cat 1<br><span style='color:grey50;font-size:8pt'>(severe hypo)</span>",
+
+  "C_K_cat2" =
+    "K cat 2<br><span style='color:grey50;font-size:8pt'>(mild hypo)</span>",
+
+  "C_K_cat4" =
+    "K cat 4<br><span style='color:grey50;font-size:8pt'>(mild hyper)</span>",
+
+  "C_K_cat5" =
+    "K cat 5<br><span style='color:grey50;font-size:8pt'>(severe hyper)</span>"
+)
+
+#--------------------------------------------------
+# Plot data
+#--------------------------------------------------
+
+hr_plot <- hr_all %>%
+  mutate(
+    label = k_label_map[term],
+
+    sig = ifelse(
+      p < 0.05,
+      "p < 0.05",
+      "p ≥ 0.05"
+    ),
+
+    method = factor(
+      method,
+      levels = c(
+        "Standard DBN",
+        "IPCW-DBN"
+      )
+    )
+  ) %>%
+  filter(term %in% names(k_label_map)) %>%
+  mutate(
+    label = factor(
+      label,
+      levels = rev(k_label_map[c(
+        "C_K_cat1",
+        "C_K_cat2",
+        "C_K_cat4",
+        "C_K_cat5"
+      )])
+    )
+  )
+
+#--------------------------------------------------
+# x-axis range
+#--------------------------------------------------
+
+x_lo <- 0.1
+x_hi <- max(hr_plot$upper, na.rm = TRUE) * 1.15
+
+#--------------------------------------------------
+# Forest Plot
+#--------------------------------------------------
+
+ggplot(
+  hr_plot,
+  aes(
+    x = HR,
+    y = label,
+    colour = method,
+    shape = sig
+  )
+) +
+
+  geom_vline(
+    xintercept = 1,
+    linetype = "dashed",
+    colour = "grey60",
+    linewidth = 0.4
+  ) +
+
+  geom_linerange(
+    aes(
+      xmin = lower,
+      xmax = upper
+    ),
+    position = position_dodge(width = 0.45),
+    linewidth = 0.55
+  ) +
+
+  geom_point(
+    position = position_dodge(width = 0.45),
+    size = 2.5
+  ) +
+
+  scale_x_log10(
+    limits = c(x_lo, x_hi),
+    breaks = c(
+      0.25,
+      0.5,
+      1,
+      2,
+      4,
+      8,
+      16
+    )
+  ) +
+
+  scale_colour_manual(
+    values = c(
+      "Standard DBN" = "#2C6FAC",
+      "IPCW-DBN"     = "#C0392B"
+    )
+  ) +
+
+  scale_shape_manual(
+    values = c(
+      "p < 0.05" = 16,
+      "p ≥ 0.05" = 1
+    )
+  ) +
+
+  labs(
+    title = "Hazard Ratio Estimates",
+    subtitle =
+      "Reference: K category 3 (normokalaemia)",
+
+    x = "Hazard Ratio (95% CI)",
+    y = NULL,
+    colour = "Method",
+    shape = "Significance"
+  ) +
+
+  theme_bw(base_size = 10) +
+
+  theme(
+
+    plot.title =
+      element_text(
+        face = "bold",
+        size = 11,
+        hjust = 0.5
+      ),
+
+    plot.subtitle =
+      element_text(
+        size = 8,
+        hjust = 0.5
+      ),
+
+    axis.text.y =
+      ggtext::element_markdown(
+        size = 9,
+        hjust = 0
+      ),
+
+    axis.text.x =
+      element_text(size = 8),
+
+    legend.position = "bottom",
+
+    legend.box = "horizontal",
+
+    panel.grid.minor =
+      element_blank(),
+
+    panel.grid.major.y =
+      element_blank(),
+
+    plot.margin =
+      margin(
+        5,
+        5,
+        5,
+        5
+      )
+  )
+```
+```{r}
+library(ggplot2)
+library(dplyr)
+library(forcats)
+
+# ---------- Label ----------
+hr_plot <- hr_all %>%
+  filter(term %in% names(k_label_map)) %>%
+  mutate(
+    Kcat = factor(
+      term,
+      levels = c("C_K_cat1","C_K_cat2","C_K_cat4","C_K_cat5"),
+      labels = c(
+        "K cat 1\n(severe hypo)",
+        "K cat 2\n(mild hypo)",
+        "K cat 4\n(mild hyper)",
+        "K cat 5\n(severe hyper)"
+      )
+    ),
+    method = factor(method,
+                    levels = c("Standard DBN","IPCW-DBN"))
+  )
+
+# ---------- clipping ----------
+xmin <- 0.5
+xmax <- 17
+
+hr_plot <- hr_plot %>%
+  mutate(
+    lower_clip = pmax(lower, xmin),
+    upper_clip = pmin(upper, xmax)
+  )
+
+# ---------- Plot ----------
+ggplot(
+  hr_plot,
+  aes(
+    x = HR,
+    y = fct_rev(Kcat),
+    colour = method
+  )
+) +
+
+  geom_vline(
+    xintercept = 1,
+    linetype = "dashed",
+    colour = "grey55",
+    linewidth = 0.45
+  ) +
+
+  geom_errorbarh(
+    aes(
+      xmin = lower_clip,
+      xmax = upper_clip
+    ),
+    position = position_dodge(width = 0.5),
+    height = 0.15,
+    linewidth = 0.55
+  ) +
+
+  geom_point(
+    position = position_dodge(width = 0.5),
+    size = 2.4
+  ) +
+
+  scale_x_log10(
+    limits = c(xmin, xmax),
+    breaks = c(0.5, 1, 2, 4),
+    labels = c("0.5", "1", "2", "4")
+  ) +
+
+  scale_colour_manual(
+    values = c(
+      "Standard DBN" = "#2C6FAC",
+      "IPCW-DBN"     = "#C0392B"
+    )
+  ) +
+
+  labs(
+    title = "Hazard Ratio Estimates",
+    x = "Hazard Ratio (95% CI)",
+    y = NULL,
+    colour = NULL
+  ) +
+
+  coord_cartesian(clip = "off") +
+
+  theme_bw(base_size = 10) +
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      hjust = 0.5,
+      size = 11
+    ),
+
+    legend.position = "bottom",
+
+    panel.grid.minor = element_blank(),
+    panel.grid.major.y = element_blank(),
+
+    axis.text.y = element_text(
+      size = 9,
+      colour = "black"
+    ),
+
+    plot.margin = margin(
+      5, 10, 5, 5
+    )
+  )
+```
+```{r}
+library(dplyr)
+library(ggplot2)
+library(ggtext)
+
+#--------------------------------------------------
+# Label mapping
+#--------------------------------------------------
+
+k_label_map <- c(
+  "C_K_cat1" =
+    "K cat 1<br><span style='color:grey50;font-size:8pt'>(severe hypo)</span>",
+
+  "C_K_cat2" =
+    "K cat 2<br><span style='color:grey50;font-size:8pt'>(mild hypo)</span>",
+
+  "C_K_cat4" =
+    "K cat 4<br><span style='color:grey50;font-size:8pt'>(mild hyper)</span>",
+
+  "C_K_cat5" =
+    "K cat 5<br><span style='color:grey50;font-size:8pt'>(severe hyper)</span>"
+)
+
+#--------------------------------------------------
+# Plot data
+#--------------------------------------------------
+
+hr_plot <- hr_all %>%
+  mutate(
+    label = k_label_map[term],
+
+    sig = ifelse(
+      p < 0.05,
+      "p < 0.05",
+      "p ≥ 0.05"
+    ),
+
+    method = factor(
+      method,
+      levels = c(
+        "Standard DBN",
+        "IPCW-DBN"
+      )
+    )
+  ) %>%
+  filter(term %in% names(k_label_map)) %>%
+  mutate(
+    label = factor(
+      label,
+      levels = rev(k_label_map[c(
+        "C_K_cat1",
+        "C_K_cat2",
+        "C_K_cat4",
+        "C_K_cat5"
+      )])
+    )
+  )
+
+#--------------------------------------------------
+# x-axis range
+#--------------------------------------------------
+
+x_lo <- 0.25
+x_hi <- max(hr_plot$upper, na.rm = TRUE) * 1.15
+
+#--------------------------------------------------
+# Forest Plot
+#--------------------------------------------------
+
+ggplot(
+  hr_plot,
+  aes(
+    x = HR,
+    y = label,
+    colour = method,
+    shape = sig
+  )
+) +
+
+  geom_vline(
+    xintercept = 1,
+    linetype = "dashed",
+    colour = "grey60",
+    linewidth = 0.4
+  ) +
+
+  geom_linerange(
+    aes(
+      xmin = lower,
+      xmax = upper
+    ),
+    position = position_dodge(width = 0.45),
+    linewidth = 0.55
+  ) +
+
+  geom_point(
+    position = position_dodge(width = 0.45),
+    size = 2.5
+  ) +
+
+  scale_x_log10(
+    limits = c(x_lo, x_hi),
+    breaks = c(
+      0.25,
+      0.5,
+      1,
+      2,
+      4,
+      8,
+      16
+    ),
+    labels = c(
+      "0.25",
+      "0.5",
+      "1",
+      "2",
+      "4",
+      "8",
+      "16"
+    )
+  ) +
+
+  scale_colour_manual(
+    values = c(
+      "Standard DBN" = "#2C6FAC",
+      "IPCW-DBN"     = "#C0392B"
+    )
+  ) +
+
+  scale_shape_manual(
+    values = c(
+      "p < 0.05" = 16,
+      "p ≥ 0.05" = 1
+    ),
+    guide = "none"
+  ) +
+
+  labs(
+    title = "Hazard Ratio Estimates",
+
+    subtitle =
+      "Reference: K category 3 (normokalaemia)",
+
+    x = "Hazard Ratio (95% CI)",
+    y = NULL,
+    colour = "Method"
+  ) +
+
+  theme_bw(base_size = 10) +
+
+  theme(
+
+    plot.title =
+      element_text(
+        face = "bold",
+        size = 11,
+        hjust = 0.5
+      ),
+
+    plot.subtitle =
+      element_text(
+        size = 8,
+        hjust = 0.5
+      ),
+
+    axis.text.y =
+      ggtext::element_markdown(
+        size = 9,
+        hjust = 0
+      ),
+
+    axis.text.x =
+      element_text(size = 8),
+
+    legend.position = "right",
+
+    legend.box = "vertical",
+
+    panel.grid.minor =
+      element_blank(),
+
+    panel.grid.major.y =
+      element_blank(),
+
+    plot.margin =
+      margin(
+        5,
+        5,
+        5,
+        5
+      )
+  )
+```
+
+
+
+```{r}
+# HR 수치 테이블
+hr_plot %>%
+  mutate(HR_CI = sprintf("%.3f (%.3f, %.3f)", HR, lower, upper),
+         p_fmt = ifelse(p < 0.001, "<0.001", sprintf("%.3f", p))) %>%
+  select(Method = method, Term = label,
+         `HR (95% CI)` = HR_CI, `p-value` = p_fmt) %>%
+  arrange(Term, Method) %>%
+  print()
+```
+
+# STEP 9. DAG 시각화
+```{r fig.width=11, fig.height=6}
+nodes_real <- c(
+  "AGE_N", "GENDER", "MH_DM", "MH_C", "MH_HTN", "C_SMK_B0",  # baseline
+  "EPI_CR_L", "HG_L", "SBP_L", "C_ALB_L", "C_K_cat_L",        # lag
+  "EPI_CR",   "HG",   "SBP",   "C_ALB",   "C_K_cat"            # current
+)
+
+real_bn_naive <- empty.graph(nodes = nodes_real)
+arcs(real_bn_naive) <- as.matrix(
+  as.data.frame(arcs(fit_naive))[, c("from", "to")])
+
+real_bn_ipcw <- empty.graph(nodes = nodes_real)
+arcs(real_bn_ipcw) <- as.matrix(
+  as.data.frame(arcs(fit_ipcw))[, c("from", "to")])
+
+p_naive <- plot_dbn_timeline(real_bn_naive, title = "Standard DBN")
+p_ipcw  <- plot_dbn_timeline(real_bn_ipcw,  title = "IPCW-DBN")
+
+grid.arrange(p_naive, p_ipcw, ncol = 2)
+```
+
+# STEP 10. K 관련 엣지 및 결과 요약
+```{r}
+k_target <- c("C_K_cat", "C_K_cat_L")
+
+k_edges_naive <- arcs(fit_naive) %>%
+  as.data.frame() %>%
+  filter(from %in% k_target | to %in% k_target)
+
+k_edges_ipcw <- arcs(fit_ipcw) %>%
+  as.data.frame() %>%
+  filter(from %in% k_target | to %in% k_target)
+
+cat("Standard DBN — K_cat 관련 엣지:\n"); print(k_edges_naive)
+cat("\nIPCW-DBN — K_cat 관련 엣지:\n");   print(k_edges_ipcw)
+```
+
+```{r}
+# Adjustment set 비교 테이블
+all_adj <- sort(unique(c(adj_naive, adj_ipcw)))
+
+tibble(
+  Variable     = all_adj,
+  Standard_DBN = all_adj %in% adj_naive,
+  IPCW_DBN     = all_adj %in% adj_ipcw
+) %>% print()
+```
+
+```{r}
+# 임상적 주요 변수 포함 여부
+clinical_vars <- c("AGE_N", "GENDER", "EPI_CR", "HG", "SBP",
+                   "C_ALB", "MH_DM", "MH_HTN")
+
+tibble(
+  Variable     = clinical_vars,
+  Standard_DBN = clinical_vars %in% adj_naive,
+  IPCW_DBN     = clinical_vars %in% adj_ipcw
+) %>% print()
+```
+
+```{r}
+# 엣지 변화 비교 (K_cat 관련)
+full_join(
+  k_edges_naive %>% mutate(Standard_DBN = TRUE) %>% select(from, to, Standard_DBN),
+  k_edges_ipcw  %>% mutate(IPCW_DBN     = TRUE) %>% select(from, to, IPCW_DBN),
+  by = c("from", "to")
+) %>%
+  mutate(
+    Standard_DBN = ifelse(is.na(Standard_DBN), FALSE, TRUE),
+    IPCW_DBN     = ifelse(is.na(IPCW_DBN),     FALSE, TRUE)
+  ) %>%
+  print()
+```
+
+```{r}
+# 최종 요약 테이블
+hr_naive_tbl <- extractHR(msm_naive)
+hr_ipcw_tbl  <- extractHR(msm_ipcw)
+
+# K cat 1 (severe hypo) HR 비교 — level명 확인 후 필요시 수정
+# names(coef(msm_naive)) 로 정확한 term명 확인 가능
+tibble(
+  Method       = c("Standard DBN", "IPCW-DBN"),
+  N_Edges      = c(nrow(arcs(fit_naive)), nrow(arcs(fit_ipcw))),
+  N_Adjustment = c(length(adj_naive),     length(adj_ipcw)),
+  AGE_Selected = c("AGE_N" %in% adj_naive, "AGE_N" %in% adj_ipcw),
+  EPI_Selected = c("EPI_CR" %in% adj_naive, "EPI_CR" %in% adj_ipcw),
+  ALB_Selected = c("C_ALB"  %in% adj_naive, "C_ALB"  %in% adj_ipcw)
+) %>% print()
+```
+<결과>
+1. DAG 구조는 거의 동일
+같은 크기의 adjustment set을 사용하더라도 IPCW-DBN이 선택한 구조 차이가 효과 추정에 영향을 주었다
+
+2. 가장 중요한 결과: C_K_cat1
+
+Standard DBN
+HR = 3.33
+95% CI = (0.70, 15.82)
+p = 0.130
+
+방향은 위험 증가지만 유의하지 않음.
+
+IPCW-DBN
+HR = 3.78
+95% CI = (2.55, 5.60)
+p < 0.001
+
+강하게 유의.
+
+-> IPCW-DBN에서 불확실성 감소
+: IPCW-DBN이 선택한 adjustment 구조가 더 안정적이거나 더 적절한 confounding adjustment를 제공했을 가능성이 있다.
+
+
+3. IPCW-DBN에서 새롭게 유의한 변수들
+EPI_CR, AGE_N, GENDER
+
+4. ALB가 선택되지 않음
+Albumin was not identified as an adjustment variable by either DBN approach, despite its known association with CKD progression.
+
+=> 효과 크기는 비슷한데 IPCW-DBN이 훨씬 더 안정적이고 정밀한 추정을 제공한 사례
+
+Standard DBN and IPCW-DBN selected adjustment sets of similar size and both retained key clinical factors such as age and eGFR. However, the IPCW-DBN-derived adjustment structure produced substantially more precise effect estimates. In particular, the association for C_K_cat1 changed from a non-significant elevated risk (HR=3.33, 95% CI 0.70–15.82) under Standard DBN to a strongly significant association (HR=3.78, 95% CI 2.55–5.60) under IPCW-DBN. This suggests that accounting for informative censoring may influence not only the learned causal structure but also the stability and precision of downstream causal effect estimates.
+
+```{r}
+mb_naive <- mb(fit_naive, "C_K_cat")
+mb_ipcw  <- mb(fit_ipcw,  "C_K_cat")
+
+mb_compare <- tibble(
+  Variable = sort(unique(c(mb_naive, mb_ipcw))),
+  Standard_DBN = Variable %in% mb_naive,
+  IPCW_DBN     = Variable %in% mb_ipcw
+)
+
+mb_compare
+```
+
+```{r}
+arcs_naive <- as.data.frame(arcs(fit_naive))
+arcs_ipcw  <- as.data.frame(arcs(fit_ipcw))
+
+edge_naive <- paste(arcs_naive$from, arcs_naive$to)
+edge_ipcw  <- paste(arcs_ipcw$from, arcs_ipcw$to)
+
+added_edges <- arcs_ipcw[
+  !(edge_ipcw %in% edge_naive),
+]
+
+removed_edges <- arcs_naive[
+  !(edge_naive %in% edge_ipcw),
+]
+
+cat("=== Added by IPCW-DBN ===\n")
+added_edges
+
+cat("\n=== Removed from Standard DBN ===\n")
+removed_edges
+```
+
+```{r}
+arcs_ipcw_df <- as.data.frame(arcs(fit_ipcw))
+
+sub_arcs <- arcs_ipcw_df %>%
+  filter(
+    from == "C_K_cat" |
+    to   == "C_K_cat"
+  )
+
+sub_nodes <- unique(
+  c(sub_arcs$from,
+    sub_arcs$to)
+)
+
+sub_bn <- empty.graph(nodes = sub_nodes)
+
+arcs(sub_bn) <- as.matrix(
+  sub_arcs[, c("from","to")]
+)
+
+graphviz.plot(
+  sub_bn,
+  main = "IPCW-DBN: Local Network Around Potassium"
+)
+```
+```{r}
+library(igraph)
+library(ggraph)
+library(tidygraph)
+
+# ---------------------------
+# Added edges
+# ---------------------------
+added_edges <- tibble::tribble(
+  ~from, ~to,
+  "C_SMK_B0","GENDER",
+  "AGE_N","MH_HTN",
+  "AGE_N","C_SMK_B0",
+  "MH_C","GENDER",
+  "C_SMK_B0","MH_HTN",
+  "MH_C","MH_HTN",
+  "MH_DM","MH_HTN",
+  "MH_HTN","C_K_cat_L",
+  "SBP_L","HG_L",
+  "HG_L","C_K_cat"
+)
+
+# ---------------------------
+# Removed edges
+# ---------------------------
+removed_edges <- tibble::tribble(
+  ~from, ~to,
+  "GENDER","C_SMK_B0",
+  "MH_HTN","AGE_N",
+  "C_SMK_B0","AGE_N",
+  "GENDER","MH_C",
+  "MH_HTN","C_SMK_B0",
+  "MH_HTN","MH_DM",
+  "MH_HTN","MH_C",
+  "EPI_CR_L","SBP",
+  "EPI_CR_L","HG"
+)
+
+# ---------------------------
+# 합치기
+# ---------------------------
+edge_diff <- bind_rows(
+  added_edges %>% mutate(type = "Added"),
+  removed_edges %>% mutate(type = "Removed")
+)
+
+# 노드
+nodes <- tibble(
+  name = unique(c(edge_diff$from, edge_diff$to))
+)
+
+graph_diff <- tbl_graph(
+  nodes = nodes,
+  edges = edge_diff,
+  directed = TRUE
+)
+
+# ---------------------------
+# Plot
+# ---------------------------
+ggraph(graph_diff, layout = "fr") +
+
+  geom_edge_link(
+    aes(color = type),
+    arrow = arrow(length = unit(3, "mm")),
+    end_cap = circle(3, "mm"),
+    width = 1
+  ) +
+
+  geom_node_point(size = 6) +
+
+  geom_node_text(
+    aes(label = name),
+    repel = TRUE,
+    size = 4
+  ) +
+
+  scale_edge_color_manual(
+    values = c(
+      "Added"   = "#D73027",
+      "Removed" = "#4575B4"
+    )
+  ) +
+
+  theme_void() +
+  labs(
+    title = "Structural Differences between Standard DBN and IPCW-DBN",
+    edge_color = NULL
+  )
+```
+```{r}
+target_nodes <- c(
+  "C_K_cat",
+  "C_K_cat_L",
+  "HG",
+  "HG_L",
+  "SBP",
+  "SBP_L",
+  "EPI_CR",
+  "EPI_CR_L",
+  "MH_HTN"
+)
+
+edge_diff_small <- edge_diff %>%
+  filter(
+    from %in% target_nodes &
+    to   %in% target_nodes
+  )
+
+edge_diff_small
+```
+```{r}
+naive_arcs <- as.data.frame(arcs(fit_naive))
+ipcw_arcs  <- as.data.frame(arcs(fit_ipcw))
+
+naive_arcs$key <- paste(naive_arcs$from, naive_arcs$to)
+ipcw_arcs$key  <- paste(ipcw_arcs$from, ipcw_arcs$to)
+
+common_keys  <- intersect(naive_arcs$key, ipcw_arcs$key)
+added_keys   <- setdiff(ipcw_arcs$key, naive_arcs$key)
+removed_keys <- setdiff(naive_arcs$key, ipcw_arcs$key)
+
+edge_status <- bind_rows(
+
+  ipcw_arcs %>%
+    filter(key %in% common_keys) %>%
+    mutate(status = "Common"),
+
+  ipcw_arcs %>%
+    filter(key %in% added_keys) %>%
+    mutate(status = "Added")
+
+)
+
+geom_segment(
+  data = edges,
+  aes(
+    x = x0,
+    y = y0,
+    xend = x1,
+    yend = y1,
+    colour = status
+  ),
+  arrow = arrow(
+    length = unit(0.18, "cm"),
+    type = "closed"
+  ),
+  linewidth = 0.8
+)
+
+scale_colour_manual(
+  values = c(
+    "Common" = "grey40",
+    "Added"  = "#D73027"
+  )
+)
+
+real_bn_diff <- empty.graph(nodes = nodes_real)
+
+arcs(real_bn_diff) <- as.matrix(
+  edge_status[, c("from","to")]
+)
+
+p_diff <- plot_dbn_timeline(
+  real_bn_diff,
+  title = "IPCW-induced Structural Changes"
+)
+```
+
+```{r}
+# =====================================================
+# Edge difference calculation
+# =====================================================
+
+naive_arcs <- as.data.frame(arcs(fit_naive))
+ipcw_arcs  <- as.data.frame(arcs(fit_ipcw))
+
+naive_arcs$key <- paste(naive_arcs$from, naive_arcs$to)
+ipcw_arcs$key  <- paste(ipcw_arcs$from, ipcw_arcs$to)
+
+common_keys  <- intersect(naive_arcs$key, ipcw_arcs$key)
+added_keys   <- setdiff(ipcw_arcs$key, naive_arcs$key)
+removed_keys <- setdiff(naive_arcs$key, ipcw_arcs$key)
+
+edge_diff <- bind_rows(
+
+  ipcw_arcs %>%
+    filter(key %in% common_keys) %>%
+    mutate(status = "Common"),
+
+  ipcw_arcs %>%
+    filter(key %in% added_keys) %>%
+    mutate(status = "Added"),
+
+  naive_arcs %>%
+    filter(key %in% removed_keys) %>%
+    mutate(status = "Removed")
+
+) %>%
+  select(from, to, status)
+
+plot_dbn_difference <- function(edge_diff,
+                                title = "Structural Changes after IPCW") {
+
+  baseline_v <- c(
+    "AGE_N", "GENDER", "MH_DM",
+    "MH_C", "MH_HTN", "C_SMK_B0"
+  )
+
+  lag_v <- c(
+    "EPI_CR_L", "HG_L",
+    "SBP_L", "C_ALB_L",
+    "C_K_cat_L"
+  )
+
+  curr_v <- c(
+    "EPI_CR", "HG",
+    "SBP", "C_ALB",
+    "C_K_cat"
+  )
+
+  n_row <- length(lag_v)
+
+  node_pos <- data.frame(
+    node = c(baseline_v, lag_v, curr_v),
+
+    x = c(
+      rep(1, length(baseline_v)),
+      rep(3, length(lag_v)),
+      rep(5, length(curr_v))
+    ),
+
+    y = c(
+      rep(NA, length(baseline_v)),
+      n_row:1,
+      n_row:1
+    ),
+
+    stringsAsFactors = FALSE
+  )
+
+  node_pos$y[node_pos$node %in% baseline_v] <-
+    seq(0.5, n_row + 0.5,
+        length.out = length(baseline_v))
+
+  edges <- merge(
+    edge_diff,
+    node_pos,
+    by.x = "from",
+    by.y = "node"
+  )
+
+  names(edges)[names(edges) == "x"] <- "x_from"
+  names(edges)[names(edges) == "y"] <- "y_from"
+
+  edges <- merge(
+    edges,
+    node_pos,
+    by.x = "to",
+    by.y = "node"
+  )
+
+  names(edges)[names(edges) == "x"] <- "x_to"
+  names(edges)[names(edges) == "y"] <- "y_to"
+
+  OFFSET <- 0.55
+
+  edges <- edges %>%
+    mutate(
+      dx   = x_to - x_from,
+      dy   = y_to - y_from,
+      dist = sqrt(dx^2 + dy^2),
+
+      x0 = x_from + OFFSET * dx / dist,
+      y0 = y_from + OFFSET * dy / dist,
+
+      x1 = x_to - OFFSET * dx / dist,
+      y1 = y_to - OFFSET * dy / dist
+    )%>%
+  mutate(
+    linewidth = case_when(
+      status == "Common"  ~ 0.25,
+      status == "Added"   ~ 0.7,
+      status == "Removed" ~ 0.7
+    )
+  )
+
+  ggplot() +
+
+    annotate(
+      "text",
+      x = 1,
+      y = n_row + 1.1,
+      label = "Baseline",
+      fontface = "bold",
+      size = 4
+    ) +
+
+    annotate(
+      "text",
+      x = 3,
+      y = n_row + 1.1,
+      label = "Lag (t-1)",
+      fontface = "bold",
+      size = 4
+    ) +
+
+    annotate(
+      "text",
+      x = 5,
+      y = n_row + 1.1,
+      label = "Current (t)",
+      fontface = "bold",
+      size = 4
+    ) +
+
+    geom_vline(
+      xintercept = c(2,4),
+      linetype = "dashed",
+      colour = "grey80"
+    ) +
+
+    geom_segment(
+  data = edges,
+  aes(
+    x = x0,
+    y = y0,
+    xend = x1,
+    yend = y1,
+    colour = status,
+    linetype = status,
+    linewidth = linewidth
+  ),
+  arrow = arrow(
+    length = unit(0.18, "cm"),
+    type = "closed"
+  )
+) +
+
+    geom_text(
+      data = node_pos,
+      aes(
+        x = x,
+        y = y,
+        label = node
+      ),
+      size = 3.5
+    ) +
+
+    scale_colour_manual(
+      values = c(
+        Common  = "grey80",
+        Added   = "#1B7837",
+        Removed = "#E67E22"
+      )
+    ) +
+
+    scale_linetype_manual(
+      values = c(
+        Common  = "solid",
+        Added   = "solid",
+        Removed = "dashed"
+      )
+    ) +
+
+    scale_x_continuous(
+      limits = c(0, 6.2),
+      expand = c(0,0)
+    ) +
+
+    scale_y_continuous(
+      limits = c(0, n_row + 1.6),
+      expand = c(0,0)
+    ) +
+
+    labs(
+      title = title,
+      colour = NULL,
+      linetype = NULL
+    ) +
+
+    theme_void() +
+
+    theme(
+      plot.title =
+        element_text(
+          face = "bold",
+          size = 13,
+          hjust = 0.5
+        ),
+
+      legend.position = "bottom",
+
+      panel.border =
+        element_rect(
+          colour = "grey85",
+          fill = NA
+        )
+    ) +
+    scale_linewidth_identity()
+}
+
+p_diff <- plot_dbn_difference(
+  edge_diff,
+  title = "Structural Changes Introduced by IPCW"
+)
+
+p_diff
+```
+
+
+

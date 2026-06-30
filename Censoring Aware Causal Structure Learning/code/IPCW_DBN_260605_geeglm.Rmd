@@ -1,0 +1,859 @@
+---
+title: "IPCW_DBN_260601"
+author: "Sunyoung Hwang"
+date: "2026-06-01"
+output: html_document
+---
+
+## library
+```{r}
+# setwd('/Users/sunnusnutt/Downloads')
+library(dplyr); library(bnlearn); library(geepack); library(ranger); library(xgboost); library(ggplot2); library(patchwork)
+library(purrr)
+library(tidyr)
+library(gbm)
+library(survival)
+```
+
+# 1. 데이터 생성
+
+## 데이터 생성 함수
+generate_data : n = 2000, K = 8
+```{r}
+generate_data <- function(seed, n = 2000, K = 8) {
+  set.seed(seed)
+  
+  softmax <- function(x) exp(x) / sum(exp(x))
+  
+  dat_long <- vector("list", n * K)
+  idx <- 1L
+  
+  for (i in seq_len(n)) {
+    age0 <- rnorm(1, 60, 10)
+    bmi0 <- rnorm(1, 25, 4)
+    survived <- 1L; censored <- 0L
+    x1_prev <- rnorm(1)
+    x2_prev <- rnorm(1)
+    x3_prev <- rnorm(1)
+    x4_prev <- rbinom(1, 1, 0.5)       
+    x5_prev <- sample(1:3, 1)         
+    A_prev  <- 0L
+    
+    for (t in seq_len(K)) {
+      if (survived == 1L && censored == 0L) {
+        
+        # 연속형
+        x1 <- 0.5 * x1_prev + 0.6 * A_prev + rnorm(1)
+        x2 <- 0.4 * x2_prev + 0.3 * x1_prev + rnorm(1)
+        x3 <- 0.6 * x3_prev + 0.8 * A_prev + rnorm(1)
+        
+        # 이진형: 연속형 + 치료에 의존
+        x4 <- rbinom(1, 1, plogis(0.8 * x1_prev - 0.6 * A_prev + 0.4 * x3_prev))
+        
+        # 다범주형: 연속형에 의존
+        x5_probs <- softmax(c(
+          0.5 * x1_prev - 0.3 * x2_prev,
+          0.4 * x2_prev + 0.3 * x3_prev,
+          -0.3 * x1_prev + 0.5 * x3_prev
+        ))
+        x5 <- sample(1:3, 1, prob = x5_probs)
+        
+        # 치료
+        A <- rbinom(1, 1, plogis(-1.5 + 1.2 * x1 + 0.8 * A_prev + 0.1 * bmi0 + 0.7 * x4 + 0.4 * (x5 == 2) + 0.6 * (x5 == 3)))        
+        # 이벤트
+        linpred_event <- -3.2 +
+          1.5 * A + 2.5 * x1 - 2.0 * x2 + 1.8 * x3 +
+          1.0 * x4 +                          
+          0.8 * (x5 == 2) + 1.2 * (x5 == 3) + 
+          0.05 * (age0 - 60) + 0.15 * (bmi0 - 25)
+        event <- rbinom(1, 1, plogis(linpred_event))
+        
+        # 중도절단: 이산형(x4)이 주도
+        linpred_cens <- -1.5 + 2.0 * x4 - 2.5 * x1 + 0.5 * A
+        censor <- rbinom(1, 1, plogis(linpred_cens))
+        if (event == 1L) censor <- 0L
+        
+        dat_long[[idx]] <- list(
+          id = i, t = t, start = t - 1, stop = t,
+          event = event, censor = censor,
+          A = A, x1 = x1, x2 = x2, x3 = x3,
+          x4 = x4, x5 = x5,
+          age0 = age0, bmi0 = bmi0
+        )
+        idx <- idx + 1L
+        
+        if (event  == 1L) survived <- 0L
+        if (censor == 1L) censored <- 1L
+        x1_prev <- x1; x2_prev <- x2; x3_prev <- x3
+        x4_prev <- x4; x5_prev <- x5; A_prev <- A  
+      }
+    }
+  }
+  
+  bind_rows(dat_long[seq_len(idx - 1L)])
+}
+```
+
+## Lag 변수 생성
+```{r}
+make_lag_data <- function(dat_long) {
+  dat_long %>%
+    arrange(id, t) %>%
+    group_by(id) %>%
+    mutate(
+      lag_x1 = lag(x1), lag_x2 = lag(x2),
+      lag_x3 = lag(x3), lag_x4 = lag(x4),
+      lag_x5 = lag(x5), lag_A  = lag(A)) %>%
+    ungroup() %>%
+    filter(!is.na(lag_x1)) %>%
+    mutate(
+      A      = factor(A),
+      event  = factor(event),
+      lag_A  = factor(lag_A),
+      x4     = factor(x4),        
+      lag_x4 = factor(lag_x4),  
+      x5     = factor(x5),        
+      lag_x5 = factor(lag_x5)     
+    )
+}
+```
+
+## true dag
+```{r}
+true_arcs_long <- tribble(
+  ~from,    ~to,
+  "lag_x1", "x1",
+  "lag_A",  "x1",
+  "lag_x2", "x2",
+  "lag_x1", "x2",
+  "lag_x3", "x3",
+  "lag_A",  "x3",
+  "lag_x3", "x4",      
+  "lag_x1", "x4",    
+  "lag_A",  "x4",       
+  "lag_x1", "x5",     
+  "lag_x2", "x5",     
+  "lag_x3", "x5", 
+  "x1",     "A",
+  "lag_A",  "A",
+  "bmi0",   "A",
+  "x4",     "A",  
+  "x5",     "A", 
+  "A",      "event",
+  "x1",     "event",
+  "x2",     "event",
+  "x3",     "event",
+  "x4",     "event",  
+  "x5",     "event",  
+  "age0",   "event",
+  "bmi0",   "event"
+)
+```
+
+# 2. IPCW 계산 함수
+make_ipcw_rf
+```{r}
+make_ipcw_rf <- function(dat_dbn, trunc_q = 0.99, weight_power = 1) {
+  
+  dat_w <- dat_dbn %>%
+    # censor -> uncensor로
+    mutate(uncens = factor(1 - censor, levels = c(0, 1)))
+  
+  # Denominator 
+  # 그 시점에 censor 되지 않을 확률 
+  fit_den <- ranger(
+    uncens ~
+      t +
+      lag_x1 + lag_x2 + lag_x3 +
+      lag_x4 + lag_x5 +
+      lag_A +
+      x1 + x2 + x3 +
+      x4 + x5 +
+      A +
+      age0 + bmi0,
+    data = dat_w,
+    probability = TRUE,
+    num.trees = 500,
+    min.node.size = 20
+  )
+  
+  rf_pred <- predict(fit_den, data = dat_w)$predictions[, "1"]
+  
+  # Numerator 
+  fit_num <- glm(
+    as.numeric(as.character(uncens)) ~ t,
+    data = dat_w, family = binomial())
+  
+  # 누적곱을 사용해서 t=1부터 현재 t까지 censor되지 않고 살아남아 관측될 확률
+  dat_w <- dat_w %>%
+    mutate(
+      p_den = pmax(rf_pred, 1e-4),
+      p_num = pmax(predict(fit_num, type = "response"), 1e-4)) %>%
+    arrange(id, t) %>%
+    group_by(id) %>%
+    mutate(
+      prob_den = cumprod(p_den), prob_num = cumprod(p_num),
+      sw = prob_num / prob_den) %>%
+    ungroup()
+  
+  upper <- quantile(dat_w$sw, trunc_q, na.rm = TRUE)
+  
+  dat_w %>%
+    mutate(sw_trunc = pmin(sw, upper), 
+           sw_final = sw_trunc^weight_power )
+}
+```
+
+# 3. DBN score 함수 
+mixed_ipcw_bic
+```{r}
+mixed_ipcw_bic <- function(node, parents, data, args) {
+  
+  w <- args$ipcw_weights
+  
+  n_eff <- (sum(w)^2) / sum(w^2)
+  
+  
+  y <- data[[node]]
+  
+  if (length(parents) == 0) {
+    X <- matrix(1, nrow = nrow(data), ncol = 1)
+    colnames(X) <- "(Intercept)"
+  } else {
+    form <- as.formula(paste(node, "~", paste(parents, collapse = " + ")))
+    X <- model.matrix(form, data = data)
+  }
+  
+  if (is.numeric(y)) {
+    fit <- tryCatch(lm.wfit(x = X, y = y, w = w), error = function(e) NULL)
+    if (is.null(fit)) return(-Inf)
+    resid <- fit$residuals
+    sigma2 <- sum(w * resid^2) / sum(w)
+    if (!is.finite(sigma2) || sigma2 <= 0) return(-Inf)
+    ll <- -0.5 * sum(w * (log(2*pi*sigma2) + resid^2/sigma2))
+    k <- ncol(X) + 1
+    
+  } else if (is.factor(y) && nlevels(y) == 2) {
+    y01 <- as.integer(y == levels(y)[2])
+    fit <- tryCatch(
+      suppressWarnings(glm.fit(x = X, y = y01, weights = w, family = binomial())),
+      error = function(e) NULL
+    )
+    if (is.null(fit)) return(-Inf)
+    p <- pmin(pmax(fit$fitted.values, 1e-8), 1 - 1e-8)
+    ll <- sum(w * (y01 * log(p) + (1 - y01) * log(1 - p)))
+    k <- ncol(X)
+    
+  } else if (is.factor(y) && nlevels(y) > 2) {
+    df <- data.frame(.y = y, data[, parents, drop = FALSE])
+    form <- if (length(parents) == 0) .y ~ 1 else
+      as.formula(paste(".y ~", paste(parents, collapse = " + ")))
+    fit <- tryCatch(
+      suppressWarnings(nnet::multinom(form, data = df, weights = w, trace = FALSE)),
+      error = function(e) NULL
+    )
+    if (is.null(fit)) return(-Inf)
+    ll_obj <- tryCatch(logLik(fit), error = function(e) NULL)
+    if (is.null(ll_obj)) return(-Inf)
+    ll <- as.numeric(ll_obj)
+    k <- attr(ll_obj, "df")
+    
+  } else {
+    return(-Inf)
+  }
+  
+  lambda <- 0.5
+  score <- ll - lambda * k * log(n_eff)
+  return(score)
+}
+```
+
+# 4. Cox-MSM 함수
+### True DAG에서 adjustment set 추출
+
+```{r}
+get_adj_true <- function() {
+
+  true_arcs_long %>%
+    filter(to == "A") %>%
+    pull(from)
+}
+```
+
+### 추정된 DAG에서 adjustment set 추출
+get_adj_from_dag
+```{r}
+get_adj_from_dag <- function(dag){
+
+  dag %>%
+    filter(to == "A") %>%
+    pull(from) %>%
+    unique()
+
+}
+```
+
+### 빈 adjustment set 처리
+기존 함수 그대로 사용, safe_formula
+```{r}
+safe_formula <- function(response, vars){
+
+  if(length(vars) == 0){
+
+    as.formula(
+      paste(response, "~ 1")
+    )
+
+  } else {
+
+    as.formula(
+      paste(
+        response,
+        "~",
+        paste(vars, collapse = " + ")
+      )
+    )
+
+  }
+}
+```
+
+### MSM + Cox 평가 함수
+eval_cox_given_adj
+```{r}
+eval_plogit_given_adj <- function(dat_dbn, adj_set, seed, method_name) {
+  denom_formula <- safe_formula("A", adj_set)
+  numer_vars <- adj_set[adj_set %in% c("lag_A")]
+  numer_formula <- safe_formula("A", numer_vars)
+
+  dat_msm <- dat_dbn %>%
+    mutate(event_num = as.numeric(as.character(event)))
+
+  fit_denom <- glm(denom_formula, data = dat_msm, family = binomial())
+  fit_numer <- glm(numer_formula, data = dat_msm, family = binomial())
+
+  dat_msm <- dat_msm %>%
+    mutate(
+      p_denom = pmin(pmax(predict(fit_denom, type = "response"), 1e-4), 1 - 1e-4),
+      p_numer = pmin(pmax(predict(fit_numer, type = "response"), 1e-4), 1 - 1e-4),
+      sw = ifelse(A == 1, p_numer / p_denom, (1 - p_numer) / (1 - p_denom))
+    )
+
+  upper <- quantile(dat_msm$sw, 0.99, na.rm = TRUE)
+
+  dat_msm <- dat_msm %>%
+    mutate(sw = pmin(sw, upper))
+
+  fit <- geepack::geeglm(
+    event_num ~ A,
+    id = id,
+    data = dat_msm,
+    family = binomial(),
+    weights = sw,
+    corstr = "independence"
+  )
+
+  beta_hat <- coef(fit)["A1"]
+  se_beta <- sqrt(diag(vcov(fit)))["A1"]
+  lower <- beta_hat - 1.96 * se_beta
+  upper <- beta_hat + 1.96 * se_beta
+
+  coverage <- lower <= true_beta && upper >= true_beta
+
+  tibble(
+    method = method_name,
+    seed = seed,
+    adj_set = paste(adj_set, collapse = ", "),
+    n_adj = length(adj_set),
+    beta = beta_hat,
+    se = se_beta,
+    lower = lower,
+    upper = upper,
+    OR = exp(beta_hat),
+    OR_lower = exp(lower),
+    OR_upper = exp(upper),
+    bias = beta_hat - true_beta,
+    coverage = coverage
+  )
+}
+```
+
+
+# 5. Simulation
+```{r}
+true_beta <- 1.5
+true_OR   <- exp(true_beta)
+```
+
+## blacklist 생성
+```{r}
+dbn_vars <- c("age0", "bmi0",
+  "lag_x1", "lag_x2", "lag_x3", "lag_x4", "lag_x5", "lag_A",
+  "x1", "x2", "x3", "x4", "x5", "A", "event")
+
+fixed_vars <- c("age0", "bmi0", "lag_x1", "lag_x2", "lag_x3", "lag_x4", "lag_x5", "lag_A")
+
+blacklist <- expand.grid(
+  from = dbn_vars,
+  to = dbn_vars,
+  stringsAsFactors = FALSE) %>%
+  filter(from != to) %>%
+  filter(to %in% fixed_vars) %>%
+  bind_rows(
+    data.frame(
+      from = "event",
+      to = setdiff(dbn_vars, "event"),
+      stringsAsFactors = FALSE
+    )
+  ) %>%
+  distinct()
+```
+
+
+## 시뮬레이션 : 
+     ├─ Standard DBN
+     ├─ IPCW DBN
+     ├─ Structure metric 저장
+     ├─ MSM(HR) 저장
+     └─ DAG 저장
+```{r}
+calc_metrics <- function(fit_bn, true_arcs) {
+  
+  est <- as.data.frame(arcs(fit_bn))
+  colnames(est) <- c("from", "to")
+  
+  est_edge  <- paste(est$from, est$to)
+  true_edge <- paste(true_arcs$from, true_arcs$to)
+  
+  TP <- sum(est_edge %in% true_edge)
+  FP <- sum(!(est_edge %in% true_edge))
+  FN <- sum(!(true_edge %in% est_edge))
+  
+  precision <- ifelse(TP + FP == 0, 0, TP / (TP + FP))
+  recall <- ifelse(TP + FN == 0, 0, TP / (TP + FN))
+  f1 <- ifelse( precision + recall == 0, 0, 2 * precision * recall /
+      (precision + recall))
+  
+  shd <- FP + FN
+  
+  data.frame(TP = TP, FP = FP, FN = FN, Precision = precision,
+    Recall = recall, F1 = f1, SHD = shd)}
+
+
+```
+
+```{r}
+results <- map(1:200, function(seed) {
+  cat("Seed =", seed, "\n")
+  # =====================================================
+  # 1. Data generation
+  # =====================================================
+
+  dat_long <- generate_data(seed)
+  dat_dbn <- make_lag_data(dat_long)
+  dat_w <- make_ipcw_rf(
+    dat_dbn,
+    trunc_q = 0.99,
+    weight_power = 1
+  )
+
+  dat_score <- dat_w %>%
+    select(all_of(dbn_vars))
+
+  # =====================================================
+  # 2. Structure learning
+  # =====================================================
+
+  fit_naive <- hc(
+    dat_score,
+    score = "custom-score",
+    fun = mixed_ipcw_bic,
+    args = list(
+      ipcw_weights = rep(1, nrow(dat_score))
+    ),
+    blacklist = blacklist
+  )
+
+  fit_ipcw <- hc(
+    dat_score,
+    score = "custom-score",
+    fun = mixed_ipcw_bic,
+    args = list(
+      ipcw_weights = dat_w$sw_final
+    ),
+    blacklist = blacklist
+  )
+
+  # =====================================================
+  # 3. Extract DAGs
+  # =====================================================
+
+  naive_arcs <- arcs(fit_naive) %>%
+    as.data.frame() %>%
+    mutate(seed = seed)
+
+  ipcw_arcs <- arcs(fit_ipcw) %>%
+    as.data.frame() %>%
+    mutate(seed = seed)
+
+
+  # =====================================================
+  # 4. Structure recovery metrics
+  # =====================================================
+
+  metrics <- bind_rows(
+    
+    calc_metrics(fit_naive,true_arcs_long ) %>%
+      mutate(seed = seed,method = "Standard DBN"),
+
+    calc_metrics( fit_ipcw, true_arcs_long) %>%
+      mutate(seed = seed,method = "IPCW-DBN")
+  )
+
+  # =====================================================
+  # 5. Adjustment set extraction
+  # =====================================================
+  
+  adj_true <- get_adj_true()
+  adj_naive <- get_adj_from_dag(naive_arcs)
+  adj_ipcw <- get_adj_from_dag(ipcw_arcs)
+
+  # =====================================================
+  # 6. Effect estimation (MSM)
+  # =====================================================
+
+  plogit_results <- bind_rows(
+
+    eval_plogit_given_adj(dat_dbn, adj_true, seed,
+      "True DAG"
+    ),
+
+    eval_plogit_given_adj(dat_dbn, adj_naive, seed,
+      "Standard DBN"
+    ),
+
+    eval_plogit_given_adj(dat_dbn, adj_ipcw, seed,
+      "IPCW-DBN"
+    )
+  )
+
+  # =====================================================
+  # 7. Save
+  # =====================================================
+
+  list(
+    seed = seed,
+    naive = naive_arcs,
+    ipcw = ipcw_arcs,
+    metrics = metrics,
+    plogit = plogit_results
+  )
+
+})
+```
+
+### Structure recovery
+```{r}
+metric_results <- map_dfr(
+  results,
+  "metrics"
+)
+
+metric_summary <- metric_results %>%
+  group_by(method) %>%
+  summarise(
+    TP = mean(TP),
+    FP = mean(FP),
+    FN = mean(FN),
+    Precision = mean(Precision),
+    Recall = mean(Recall),
+    F1 = mean(F1),
+    SHD = mean(SHD),
+    .groups = "drop"
+  )
+
+metric_summary
+```
+
+
+### Effect estimation
+```{r}
+plogit_results <- map_dfr(
+  results,
+  "plogit"
+)
+
+plogit_summary <- plogit_results %>%
+  group_by(method) %>%
+  summarise(
+    mean_OR = exp(mean(beta)),
+
+    sd_OR = sd(exp(beta)),   # 또는 제거
+
+    bias = mean(beta - true_beta),
+
+    mse = mean((beta - true_beta)^2),
+
+    coverage = mean(coverage),
+
+    mean_n_adj = mean(n_adj),
+
+    .groups = "drop"
+  )
+plogit_summary
+```
+
+
+
+```{r}
+plogit_summary2 <- plogit_results %>%
+  group_by(method) %>%
+  summarise(
+    mean_beta = mean(beta),
+    sd_beta   = sd(beta),
+
+    mean_OR = exp(mean_beta),
+    sd_OR   = sd(exp(beta)),
+
+    bias_beta = mean_beta - true_beta,
+    mse_beta  = mean((beta - true_beta)^2),
+
+    bias_OR = mean_OR - true_OR,
+    abs_bias_OR = abs(mean_OR - true_OR),
+
+    coverage = mean(coverage),
+    mean_n_adj = mean(n_adj),
+
+    .groups = "drop"
+  )
+
+plogit_summary2
+```
+
+### Consensus DAG
+```{r}
+arc_naive <- map(results, "naive") %>%
+  bind_rows()
+
+arc_ipcw <- map(results, "ipcw") %>%
+  bind_rows()
+
+final_naive <- get_arc_freq(
+  arc_naive,
+  n = 200,
+  strength_cut = 0.5
+)
+
+final_ipcw <- get_arc_freq(
+  arc_ipcw,
+  n = 200,
+  strength_cut = 0.5
+)
+```
+
+```{r}
+library(ggplot2)
+
+ggplot(
+  metric_results,
+  aes(
+    x = method,
+    y = F1,
+    fill = method
+  )
+) +
+  geom_boxplot(alpha = 0.7) +
+  labs(
+    title = "F1 Score",
+    x = NULL,
+    y = "F1"
+  ) +
+  theme_bw()
+```
+
+```{r}
+oracle_or <- exp(
+  mean(
+    plogit_results$beta[
+      plogit_results$method == "True DAG"
+    ]
+  )
+)
+
+ggplot(
+  plogit_results %>%
+    mutate(OR = exp(beta)),
+  aes(
+    x = OR,
+    fill = method
+  )
+) +
+  geom_density(alpha = 0.3) +
+  geom_vline(
+    xintercept = oracle_or,
+    linetype = "dashed"
+  ) +
+  labs(
+    title = "Estimated Odds Ratios",
+    x = "OR",
+    y = "Density"
+  ) +
+  theme_bw()
+```
+
+```{r}
+ggplot(
+  plogit_results,
+  aes(
+    x = method,
+    y = bias,
+    fill = method
+  )
+) +
+  geom_boxplot(alpha = 0.7) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed"
+  ) +
+  labs(
+    title = "Bias",
+    x = NULL,
+    y = "HR Bias"
+  ) +
+  theme_bw()
+```
+```{r}
+### 시각화
+plot_dbn_timeline <- function(bn, title = "") {
+  
+  arcs_mat <- arcs(bn)
+  
+  vars <- c("x1", "x2", "x3", "x4", "x5", "A")
+  base_vars <- c("age0", "bmi0")
+  event_var <- "event"
+  
+  plot(NA, xlim = c(0, 5), ylim = c(0, length(vars) + 2),
+       axes = FALSE, xlab = "", ylab = "", main = title)
+  
+  y_vars <- rev(seq_along(vars))
+  names(y_vars) <- vars
+  
+  x_base  <- 0.5
+  x_lag   <- 1.7
+  x_now   <- 3.1
+  x_event <- 4.5
+  
+  text(x_base, mean(range(y_vars)), paste(base_vars, collapse = "\n"), cex = 0.8)
+  text(x_event, mean(range(y_vars)), event_var, cex = 0.8, col = "red")
+  
+  for (v in vars) {
+    text(x_lag - 0.15, y_vars[v], paste0("lag_", v), cex = 0.75, adj = 1)
+    text(x_now + 0.15, y_vars[v], v, cex = 0.75, adj = 0)
+  }
+  
+  get_xy <- function(node) {
+    if (node %in% base_vars) return(c(x_base + 0.35, mean(range(y_vars))))
+    if (node == event_var) return(c(x_event - 0.35, mean(range(y_vars))))
+    
+    if (grepl("^lag_", node)) {
+      v <- sub("^lag_", "", node)
+      return(c(x_lag + 0.25, y_vars[v]))
+    } else {
+      return(c(x_now - 0.25, y_vars[node]))
+    }
+  }
+  
+  for (i in seq_len(nrow(arcs_mat))) {
+    from <- arcs_mat[i, "from"]
+    to   <- arcs_mat[i, "to"]
+    
+    xy1 <- get_xy(from)
+    xy2 <- get_xy(to)
+    
+    arrows(xy1[1], xy1[2], xy2[1], xy2[2],
+           length = 0.03, lwd = 1, xpd = TRUE)
+  }
+}
+
+### 성능 지표 계산
+calc_metrics <- function(fit_bn, true_arcs) {
+  
+  est <- as.data.frame(arcs(fit_bn))
+  colnames(est) <- c("from", "to")
+  
+  est_edge  <- paste(est$from, est$to)
+  true_edge <- paste(true_arcs$from, true_arcs$to)
+  
+  TP <- sum(est_edge %in% true_edge)
+  FP <- sum(!(est_edge %in% true_edge))
+  FN <- sum(!(true_edge %in% est_edge))
+  
+  precision <- ifelse(TP + FP == 0, 0, TP / (TP + FP))
+  recall <- ifelse(TP + FN == 0, 0, TP / (TP + FN))
+  f1 <- ifelse( precision + recall == 0, 0, 2 * precision * recall /
+      (precision + recall))
+  
+  shd <- FP + FN
+  
+  data.frame(TP = TP, FP = FP, FN = FN, Precision = precision,
+    Recall = recall, F1 = f1, SHD = shd)}
+
+```
+
+```{r}
+final_naive <- get_arc_freq(
+  arc_naive,
+  n = 200,
+  strength_cut = 0.7
+)
+
+final_ipcw <- get_arc_freq(
+  arc_ipcw,
+  n = 200,
+  strength_cut = 0.7
+)
+true_bn <- empty.graph(nodes = dbn_vars)
+arcs(true_bn) <- as.matrix(
+  true_arcs_long[, c("from","to")]
+)
+
+final_bn_naive <- empty.graph(nodes = dbn_vars)
+arcs(final_bn_naive) <- as.matrix(
+  final_naive[, c("from","to")]
+)
+
+final_bn_ipcw <- empty.graph(nodes = dbn_vars)
+arcs(final_bn_ipcw) <- as.matrix(
+  final_ipcw[, c("from","to")]
+)
+
+par(mfrow = c(1,3))
+
+plot_dbn_timeline(
+  true_bn,
+  title = "True DAG"
+)
+
+plot_dbn_timeline(
+  final_bn_naive,
+  title = "Standard DBN"
+)
+
+plot_dbn_timeline(
+  final_bn_ipcw,
+  title = "IPCW-DBN"
+)
+
+par(mfrow = c(1,1))
+
+```
+
+
+
+
+
+
+
+
+
+

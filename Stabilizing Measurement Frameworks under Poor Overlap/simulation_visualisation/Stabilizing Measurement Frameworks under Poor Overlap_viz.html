@@ -1,0 +1,1069 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Causal Inference Simulation — Linear DGP</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/plotly.js/2.27.0/plotly.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@300;400;600&display=swap');
+
+  :root {
+    --bg: #0d0f14;
+    --surface: #141720;
+    --surface2: #1c2030;
+    --border: #2a2f45;
+    --text: #e2e8f0;
+    --muted: #7a8099;
+    --accent: #5b8dee;
+    --correct: #3ecf8e;
+    --wrong:   #f87171;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'IBM Plex Sans', sans-serif;
+    font-size: 13px;
+    min-height: 100vh;
+  }
+
+  header {
+    padding: 24px 32px 18px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: baseline;
+    gap: 20px;
+    flex-wrap: wrap;
+  }
+  header h1 {
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: .04em;
+    color: var(--accent);
+  }
+  header p { font-size: 12px; color: var(--muted); }
+  .dgp-tag {
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 11px;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    padding: 3px 8px;
+    border-radius: 4px;
+  }
+
+  .csv-upload-area { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+  .csv-drop-zone {
+    position: relative; display: flex; align-items: center; gap: 8px;
+    padding: 5px 14px; border: 1px dashed var(--border); border-radius: 6px;
+    cursor: pointer; font-family: 'IBM Plex Mono', monospace; font-size: 11px;
+    color: var(--muted); transition: all .2s; background: transparent;
+  }
+  .csv-drop-zone:hover, .csv-drop-zone.drag-over { border-color: var(--accent); color: var(--accent); background: rgba(91,141,238,.07); }
+  .csv-drop-zone input[type=file] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+  .csv-status { font-family: 'IBM Plex Mono', monospace; font-size: 10px; color: var(--correct); display: none; }
+  .csv-status.visible { display: block; }
+
+  .shell { display: grid; grid-template-columns: 220px 1fr; min-height: calc(100vh - 65px); }
+
+  aside {
+    padding: 20px 16px; border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 22px; overflow-y: auto;
+  }
+  .ctrl-group label.group-label {
+    font-family: 'IBM Plex Mono', monospace; font-size: 10px;
+    letter-spacing: .12em; text-transform: uppercase; color: var(--muted);
+    display: block; margin-bottom: 8px;
+  }
+
+  .pill-row { display: flex; flex-wrap: wrap; gap: 5px; }
+  .pill {
+    cursor: pointer; padding: 4px 10px; border-radius: 20px;
+    border: 1px solid var(--border); font-size: 11px;
+    font-family: 'IBM Plex Mono', monospace; color: var(--muted);
+    transition: all .15s; user-select: none; background: transparent;
+  }
+  .pill:hover { border-color: var(--accent); color: var(--text); }
+  .pill.active { color: #0d0f14; border-color: transparent; }
+
+  .pill[data-dim="scenario"][data-key="default"].active { background: #8b9cf7; }
+  .pill[data-dim="scenario"][data-key="mild"].active    { background: #f59e0b; }
+  .pill[data-dim="scenario"][data-key="severe"].active  { background: #ef4444; }
+
+  .pill[data-dim="spec"][data-key="both_correct"].active { background: var(--correct); }
+  .pill[data-dim="spec"][data-key="g_wrong"].active      { background: #facc15; color:#1a1a0a; }
+  .pill[data-dim="spec"][data-key="m_wrong"].active      { background: #c084fc; }
+  .pill[data-dim="spec"][data-key="both_wrong"].active   { background: var(--wrong); }
+
+  .pill[data-dim="n"].active { background: #64748b; color:#e2e8f0; }
+
+  .metric-btn {
+    display: block; width: 100%; text-align: left; padding: 7px 10px;
+    background: transparent; border: 1px solid transparent; border-radius: 5px;
+    color: var(--muted); cursor: pointer; font-family: 'IBM Plex Mono', monospace;
+    font-size: 11px; transition: all .15s; margin-bottom: 3px;
+  }
+  .metric-btn:hover { color: var(--text); border-color: var(--border); }
+  .metric-btn.active { background: var(--surface2); color: var(--accent); border-color: var(--accent); }
+
+  .view-btn {
+    flex: 1; padding: 6px 0; text-align: center;
+    font-family: 'IBM Plex Mono', monospace; font-size: 10px;
+    border: 1px solid var(--border); border-radius: 4px; cursor: pointer;
+    color: var(--muted); background: transparent; transition: all .15s; letter-spacing: .05em;
+  }
+  .view-btn:hover { color: var(--text); }
+  .view-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .view-row { display: flex; gap: 5px; }
+
+  .legend-strip { margin-top: 4px; display: flex; flex-direction: column; gap: 5px; }
+  .leg-item { display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--muted); }
+  .leg-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+
+  main { display: flex; flex-direction: column; overflow: hidden; }
+
+  .tab-bar { display: flex; border-bottom: 1px solid var(--border); padding: 0 24px; gap: 0; }
+  .tab {
+    padding: 12px 18px; font-family: 'IBM Plex Mono', monospace; font-size: 11px;
+    cursor: pointer; color: var(--muted); border-bottom: 2px solid transparent;
+    transition: all .15s; letter-spacing: .06em;
+  }
+  .tab:hover { color: var(--text); }
+  .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+  .chart-area { flex: 1; padding: 20px 24px; display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+  .chart-title { font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: var(--muted); letter-spacing: .05em; }
+  #main-chart { flex: 1; min-height: 480px; }
+
+  .summary-wrap { margin-top: 8px; overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; }
+  table { width: 100%; border-collapse: collapse; font-family: 'IBM Plex Mono', monospace; font-size: 11px; }
+  thead tr { background: var(--surface2); }
+  th { padding: 8px 12px; text-align: left; color: var(--muted); font-weight: 400; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  td { padding: 7px 12px; border-bottom: 1px solid var(--border); color: var(--text); white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+  tr:hover td { background: var(--surface2); }
+
+  .badge { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 10px; }
+  .good  { background: rgba(62,207,142,.2); color: var(--correct); }
+  .warn  { background: rgba(251,146,60,.2);  color: #fb923c; }
+  .bad   { background: rgba(248,113,113,.2); color: var(--wrong); }
+
+  @media (max-width: 700px) {
+    .shell { grid-template-columns: 1fr; }
+    aside { border-right: none; border-bottom: 1px solid var(--border); }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Causal Inference Simulation</h1>
+  <p id="header-desc">Model 1 — Linear DGP &nbsp;·&nbsp; τ* = 2 &nbsp;·&nbsp; DML / TMLE / IPW / AIPW</p>
+  <span class="dgp-tag" id="dgp-tag">Y = 2A + 1.5X₁ + 0.8X₂ + ε</span>
+  <div class="csv-upload-area">
+    <span class="csv-status" id="csv-status">✓ <span id="csv-filename"></span> loaded</span>
+    <label class="csv-drop-zone" id="drop-zone">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      Load CSV
+      <input type="file" accept=".csv" id="csv-input">
+    </label>
+  </div>
+</header>
+
+<div class="shell">
+  <aside>
+    <div class="ctrl-group">
+      <label class="group-label">View Mode</label>
+      <div class="view-row">
+        <button class="view-btn active" data-view="facet"   onclick="setView('facet')">Facet</button>
+        <button class="view-btn"        data-view="overlay" onclick="setView('overlay')">Overlay</button>
+        <button class="view-btn"        data-view="heatmap" onclick="setView('heatmap')">Heatmap</button>
+      </div>
+    </div>
+
+    <div class="ctrl-group">
+      <label class="group-label">Metric</label>
+      <button class="metric-btn active" data-metric="mean_bias"     onclick="setMetric(this)">|Mean Bias|</button>
+      <button class="metric-btn"        data-metric="mean_estimate" onclick="setMetric(this)">Mean Estimate</button>
+      <button class="metric-btn"        data-metric="rmse"          onclick="setMetric(this)">RMSE</button>
+      <button class="metric-btn"        data-metric="coverage"      onclick="setMetric(this)">CI Coverage</button>
+      <button class="metric-btn"        data-metric="sd_estimate"   onclick="setMetric(this)">SD (Variance)</button>
+      <button class="metric-btn"        data-metric="mean_se"       onclick="setMetric(this)">Mean SE</button>
+    </div>
+
+    <div class="ctrl-group" id="ctrl-method">
+      <label class="group-label">Method</label>
+      <div class="pill-row" id="pills-method"></div>
+    </div>
+
+    <div class="ctrl-group" id="ctrl-scenario">
+      <label class="group-label">Overlap (Scenario)</label>
+      <div class="pill-row" id="pills-scenario"></div>
+    </div>
+
+    <div class="ctrl-group" id="ctrl-spec">
+      <label class="group-label">Misspecification</label>
+      <div class="pill-row" id="pills-spec"></div>
+    </div>
+
+    <div class="ctrl-group" id="ctrl-n">
+      <label class="group-label">Sample Size (n) — single</label>
+      <div class="pill-row" id="pills-n"></div>
+    </div>
+
+    <div class="ctrl-group">
+      <label class="group-label">Legend</label>
+      <div class="legend-strip" id="legend-strip"></div>
+    </div>
+  </aside>
+
+  <main>
+    <div class="tab-bar">
+      <div class="tab active" data-tab="chart"       onclick="setTab('chart')">CHART</div>
+      <div class="tab"        data-tab="table"       onclick="setTab('table')">TABLE</div>
+      <div class="tab"        data-tab="convergence" onclick="setTab('convergence')">CONVERGENCE</div>
+      <div class="tab"        data-tab="dr"          onclick="setTab('dr')">DOUBLE ROBUSTNESS</div>
+    </div>
+    <div class="chart-area">
+      <div class="chart-title" id="chart-title">|Mean Bias| · Facet by Scenario</div>
+      <div id="main-chart"></div>
+      <div id="table-wrap" style="display:none"></div>
+    </div>
+  </main>
+</div>
+
+<script>
+const PALETTE = [
+  '#60a5fa','#f472b6','#34d399','#fb923c','#a78bfa',
+  '#38bdf8','#facc15','#f87171','#4ade80','#e879f9',
+  '#67e8f9','#fbbf24',
+];
+
+let COLORS = {};
+let ALL_METHODS   = [];
+let ALL_SCENARIOS = [];
+let ALL_SPECS     = [];
+let ALL_NS        = [];
+
+// ── RAW DATA (from results_linear.csv) ──────────────────────────────────────
+let RAW = [
+  {scenario:"default",spec:"both_correct",method:"DML",mean_estimate:2.014,mean_bias:0.014,sd_estimate:0.653,mean_se:0.492,rmse:0.652,coverage:0.97,n:50,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"DML",mean_estimate:1.136,mean_bias:-0.864,sd_estimate:1.733,mean_se:1.275,rmse:1.934,coverage:1.0,n:50,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"DML",mean_estimate:2.016,mean_bias:0.016,sd_estimate:0.31,mean_se:0.304,rmse:0.31,coverage:0.93,n:50,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"DML",mean_estimate:3.066,mean_bias:1.066,sd_estimate:0.547,mean_se:0.56,rmse:1.197,coverage:0.483,n:50,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"DML*",mean_estimate:2.012,mean_bias:0.012,sd_estimate:0.408,mean_se:0.345,rmse:0.408,coverage:0.907,n:50,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"DML*",mean_estimate:1.626,mean_bias:-0.374,sd_estimate:0.714,mean_se:0.71,rmse:0.805,coverage:0.977,n:50,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"DML*",mean_estimate:2.015,mean_bias:0.015,sd_estimate:0.31,mean_se:0.295,rmse:0.31,coverage:0.917,n:50,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"DML*",mean_estimate:3.066,mean_bias:1.066,sd_estimate:0.546,mean_se:0.545,rmse:1.197,coverage:0.47,n:50,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"TMLE",mean_estimate:2.007,mean_bias:0.007,sd_estimate:0.303,mean_se:0.288,rmse:0.302,coverage:0.937,n:50,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"TMLE",mean_estimate:2.169,mean_bias:0.169,sd_estimate:0.427,mean_se:0.755,rmse:0.459,coverage:0.997,n:50,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"TMLE",mean_estimate:2.008,mean_bias:0.008,sd_estimate:0.294,mean_se:0.275,rmse:0.294,coverage:0.927,n:50,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"TMLE",mean_estimate:3.057,mean_bias:1.057,sd_estimate:0.538,mean_se:0.536,rmse:1.186,coverage:0.45,n:50,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"TMLE_adaptive",mean_estimate:2.007,mean_bias:0.007,sd_estimate:0.303,mean_se:0.288,rmse:0.302,coverage:0.937,n:50,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"TMLE_adaptive",mean_estimate:2.17,mean_bias:0.17,sd_estimate:0.427,mean_se:0.755,rmse:0.459,coverage:0.997,n:50,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"TMLE_adaptive",mean_estimate:2.008,mean_bias:0.008,sd_estimate:0.294,mean_se:0.275,rmse:0.294,coverage:0.927,n:50,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"TMLE_adaptive",mean_estimate:3.057,mean_bias:1.057,sd_estimate:0.538,mean_se:0.536,rmse:1.186,coverage:0.45,n:50,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"IPW",mean_estimate:2.035,mean_bias:0.035,sd_estimate:0.363,mean_se:0.629,rmse:0.364,coverage:0.993,n:50,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"IPW",mean_estimate:2.035,mean_bias:0.035,sd_estimate:0.363,mean_se:0.629,rmse:0.364,coverage:0.993,n:50,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"IPW",mean_estimate:3.057,mean_bias:1.057,sd_estimate:0.538,mean_se:0.61,rmse:1.186,coverage:0.587,n:50,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"IPW",mean_estimate:3.057,mean_bias:1.057,sd_estimate:0.538,mean_se:0.61,rmse:1.186,coverage:0.587,n:50,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"AIPW",mean_estimate:2.009,mean_bias:0.009,sd_estimate:0.305,mean_se:0.294,rmse:0.305,coverage:0.937,n:50,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"AIPW",mean_estimate:2.042,mean_bias:0.042,sd_estimate:0.355,mean_se:0.541,rmse:0.357,coverage:0.987,n:50,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"AIPW",mean_estimate:2.008,mean_bias:0.008,sd_estimate:0.294,mean_se:0.273,rmse:0.294,coverage:0.92,n:50,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"AIPW",mean_estimate:3.057,mean_bias:1.057,sd_estimate:0.538,mean_se:0.544,rmse:1.186,coverage:0.46,n:50,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"DML",mean_estimate:1.919,mean_bias:-0.081,sd_estimate:1.218,mean_se:0.786,rmse:1.219,coverage:0.98,n:50,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"DML",mean_estimate:0.174,mean_bias:-1.826,sd_estimate:3.058,mean_se:2.195,rmse:3.557,coverage:1.0,n:50,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"DML",mean_estimate:1.993,mean_bias:-0.007,sd_estimate:0.327,mean_se:0.306,rmse:0.327,coverage:0.933,n:50,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"DML",mean_estimate:3.544,mean_bias:1.544,sd_estimate:0.56,mean_se:0.537,rmse:1.643,coverage:0.187,n:50,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"DML*",mean_estimate:1.973,mean_bias:-0.027,sd_estimate:0.597,mean_se:0.387,rmse:0.597,coverage:0.87,n:50,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"DML*",mean_estimate:1.416,mean_bias:-0.584,sd_estimate:0.982,mean_se:0.746,rmse:1.141,coverage:0.907,n:50,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"DML*",mean_estimate:1.993,mean_bias:-0.007,sd_estimate:0.326,mean_se:0.298,rmse:0.326,coverage:0.917,n:50,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"DML*",mean_estimate:3.544,mean_bias:1.544,sd_estimate:0.559,mean_se:0.522,rmse:1.641,coverage:0.177,n:50,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"TMLE",mean_estimate:1.998,mean_bias:-0.002,sd_estimate:0.332,mean_se:0.295,rmse:0.331,coverage:0.917,n:50,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"TMLE",mean_estimate:2.441,mean_bias:0.441,sd_estimate:0.604,mean_se:0.86,rmse:0.747,coverage:0.97,n:50,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"TMLE",mean_estimate:1.992,mean_bias:-0.008,sd_estimate:0.315,mean_se:0.276,rmse:0.314,coverage:0.92,n:50,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"TMLE",mean_estimate:3.533,mean_bias:1.533,sd_estimate:0.548,mean_se:0.512,rmse:1.628,coverage:0.18,n:50,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"TMLE_adaptive",mean_estimate:1.998,mean_bias:-0.002,sd_estimate:0.332,mean_se:0.295,rmse:0.331,coverage:0.917,n:50,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"TMLE_adaptive",mean_estimate:2.442,mean_bias:0.442,sd_estimate:0.606,mean_se:0.86,rmse:0.749,coverage:0.97,n:50,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"TMLE_adaptive",mean_estimate:1.992,mean_bias:-0.008,sd_estimate:0.315,mean_se:0.276,rmse:0.314,coverage:0.92,n:50,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"TMLE_adaptive",mean_estimate:3.533,mean_bias:1.533,sd_estimate:0.548,mean_se:0.512,rmse:1.628,coverage:0.18,n:50,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"IPW",mean_estimate:2.016,mean_bias:0.016,sd_estimate:0.53,mean_se:0.685,rmse:0.529,coverage:0.99,n:50,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"IPW",mean_estimate:2.016,mean_bias:0.016,sd_estimate:0.53,mean_se:0.685,rmse:0.529,coverage:0.99,n:50,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"IPW",mean_estimate:3.533,mean_bias:1.533,sd_estimate:0.548,mean_se:0.588,rmse:1.628,coverage:0.237,n:50,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"IPW",mean_estimate:3.533,mean_bias:1.533,sd_estimate:0.548,mean_se:0.588,rmse:1.628,coverage:0.237,n:50,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"AIPW",mean_estimate:2.006,mean_bias:0.006,sd_estimate:0.359,mean_se:0.329,rmse:0.359,coverage:0.933,n:50,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"AIPW",mean_estimate:2.036,mean_bias:0.036,sd_estimate:0.48,mean_se:0.58,rmse:0.481,coverage:0.97,n:50,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"AIPW",mean_estimate:1.992,mean_bias:-0.008,sd_estimate:0.315,mean_se:0.273,rmse:0.314,coverage:0.917,n:50,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"AIPW",mean_estimate:3.533,mean_bias:1.533,sd_estimate:0.548,mean_se:0.528,rmse:1.628,coverage:0.187,n:50,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"DML",mean_estimate:1.895,mean_bias:-0.105,sd_estimate:1.748,mean_se:1.174,rmse:1.749,coverage:0.943,n:50,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"DML",mean_estimate:-0.33,mean_bias:-2.33,sd_estimate:3.499,mean_se:3.143,rmse:4.199,coverage:0.983,n:50,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"DML",mean_estimate:1.985,mean_bias:-0.015,sd_estimate:0.437,mean_se:0.309,rmse:0.437,coverage:0.843,n:50,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"DML",mean_estimate:4.19,mean_bias:2.19,sd_estimate:0.513,mean_se:0.485,rmse:2.249,coverage:0.003,n:50,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"DML*",mean_estimate:1.951,mean_bias:-0.049,sd_estimate:0.874,mean_se:0.394,rmse:0.874,coverage:0.67,n:50,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"DML*",mean_estimate:1.626,mean_bias:-0.374,sd_estimate:1.141,mean_se:0.664,rmse:1.199,coverage:0.77,n:50,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"DML*",mean_estimate:1.985,mean_bias:-0.015,sd_estimate:0.436,mean_se:0.3,rmse:0.436,coverage:0.84,n:50,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"DML*",mean_estimate:4.19,mean_bias:2.19,sd_estimate:0.512,mean_se:0.471,rmse:2.248,coverage:0.003,n:50,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"TMLE",mean_estimate:1.988,mean_bias:-0.012,sd_estimate:0.45,mean_se:0.27,rmse:0.449,coverage:0.737,n:50,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"TMLE",mean_estimate:3.827,mean_bias:1.827,sd_estimate:1.699,mean_se:0.929,rmse:2.493,coverage:0.62,n:50,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"TMLE",mean_estimate:1.986,mean_bias:-0.014,sd_estimate:0.399,mean_se:0.276,rmse:0.399,coverage:0.827,n:50,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"TMLE",mean_estimate:4.179,mean_bias:2.179,sd_estimate:0.507,mean_se:0.463,rmse:2.237,coverage:0.007,n:50,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"TMLE_adaptive",mean_estimate:1.988,mean_bias:-0.012,sd_estimate:0.45,mean_se:0.27,rmse:0.449,coverage:0.737,n:50,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"TMLE_adaptive",mean_estimate:3.849,mean_bias:1.849,sd_estimate:1.717,mean_se:0.933,rmse:2.521,coverage:0.617,n:50,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"TMLE_adaptive",mean_estimate:1.986,mean_bias:-0.014,sd_estimate:0.399,mean_se:0.276,rmse:0.399,coverage:0.827,n:50,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"TMLE_adaptive",mean_estimate:4.179,mean_bias:2.179,sd_estimate:0.507,mean_se:0.463,rmse:2.237,coverage:0.007,n:50,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"IPW",mean_estimate:2.051,mean_bias:0.051,sd_estimate:0.772,mean_se:0.721,rmse:0.773,coverage:0.946,n:50,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"IPW",mean_estimate:2.051,mean_bias:0.051,sd_estimate:0.772,mean_se:0.721,rmse:0.773,coverage:0.946,n:50,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"IPW",mean_estimate:4.179,mean_bias:2.179,sd_estimate:0.507,mean_se:0.547,rmse:2.237,coverage:0.013,n:50,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"IPW",mean_estimate:4.179,mean_bias:2.179,sd_estimate:0.507,mean_se:0.547,rmse:2.237,coverage:0.013,n:50,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"AIPW",mean_estimate:1.98,mean_bias:-0.02,sd_estimate:0.548,mean_se:0.404,rmse:0.547,coverage:0.866,n:50,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"AIPW",mean_estimate:2.06,mean_bias:0.06,sd_estimate:0.693,mean_se:0.577,rmse:0.694,coverage:0.919,n:50,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"AIPW",mean_estimate:1.986,mean_bias:-0.014,sd_estimate:0.399,mean_se:0.273,rmse:0.399,coverage:0.82,n:50,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"AIPW",mean_estimate:4.179,mean_bias:2.179,sd_estimate:0.507,mean_se:0.49,rmse:2.237,coverage:0.01,n:50,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"DML",mean_estimate:1.98,mean_bias:-0.02,sd_estimate:0.262,mean_se:0.256,rmse:0.262,coverage:0.953,n:100,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"DML",mean_estimate:1.676,mean_bias:-0.324,sd_estimate:0.549,mean_se:0.672,rmse:0.637,coverage:1.0,n:100,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"DML",mean_estimate:1.99,mean_bias:-0.01,sd_estimate:0.224,mean_se:0.207,rmse:0.224,coverage:0.93,n:100,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"DML",mean_estimate:3.05,mean_bias:1.05,sd_estimate:0.395,mean_se:0.39,rmse:1.122,coverage:0.243,n:100,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"DML*",mean_estimate:1.983,mean_bias:-0.017,sd_estimate:0.248,mean_se:0.232,rmse:0.248,coverage:0.94,n:100,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"DML*",mean_estimate:1.794,mean_bias:-0.206,sd_estimate:0.397,mean_se:0.517,rmse:0.447,coverage:1.0,n:100,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"DML*",mean_estimate:1.99,mean_bias:-0.01,sd_estimate:0.224,mean_se:0.205,rmse:0.224,coverage:0.92,n:100,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"DML*",mean_estimate:3.05,mean_bias:1.05,sd_estimate:0.395,mean_se:0.384,rmse:1.122,coverage:0.237,n:100,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"TMLE",mean_estimate:1.989,mean_bias:-0.011,sd_estimate:0.225,mean_se:0.21,rmse:0.225,coverage:0.94,n:100,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"TMLE",mean_estimate:2.042,mean_bias:0.042,sd_estimate:0.32,mean_se:0.585,rmse:0.322,coverage:0.997,n:100,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"TMLE",mean_estimate:1.991,mean_bias:-0.009,sd_estimate:0.223,mean_se:0.198,rmse:0.223,coverage:0.913,n:100,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"TMLE",mean_estimate:3.05,mean_bias:1.05,sd_estimate:0.391,mean_se:0.381,rmse:1.12,coverage:0.23,n:100,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"TMLE_adaptive",mean_estimate:1.989,mean_bias:-0.011,sd_estimate:0.225,mean_se:0.21,rmse:0.225,coverage:0.94,n:100,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"TMLE_adaptive",mean_estimate:2.042,mean_bias:0.042,sd_estimate:0.32,mean_se:0.586,rmse:0.322,coverage:0.997,n:100,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"TMLE_adaptive",mean_estimate:1.991,mean_bias:-0.009,sd_estimate:0.223,mean_se:0.198,rmse:0.223,coverage:0.913,n:100,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"TMLE_adaptive",mean_estimate:3.05,mean_bias:1.05,sd_estimate:0.391,mean_se:0.381,rmse:1.12,coverage:0.23,n:100,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"IPW",mean_estimate:1.995,mean_bias:-0.005,sd_estimate:0.261,mean_se:0.457,rmse:0.261,coverage:0.99,n:100,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"IPW",mean_estimate:1.995,mean_bias:-0.005,sd_estimate:0.261,mean_se:0.457,rmse:0.261,coverage:0.99,n:100,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"IPW",mean_estimate:3.05,mean_bias:1.05,sd_estimate:0.391,mean_se:0.431,rmse:1.12,coverage:0.32,n:100,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"IPW",mean_estimate:3.05,mean_bias:1.05,sd_estimate:0.391,mean_se:0.431,rmse:1.12,coverage:0.32,n:100,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"AIPW",mean_estimate:1.99,mean_bias:-0.01,sd_estimate:0.227,mean_se:0.211,rmse:0.227,coverage:0.94,n:100,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"AIPW",mean_estimate:1.999,mean_bias:-0.001,sd_estimate:0.255,mean_se:0.399,rmse:0.255,coverage:0.99,n:100,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"AIPW",mean_estimate:1.991,mean_bias:-0.009,sd_estimate:0.223,mean_se:0.197,rmse:0.223,coverage:0.91,n:100,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"AIPW",mean_estimate:3.05,mean_bias:1.05,sd_estimate:0.391,mean_se:0.384,rmse:1.12,coverage:0.233,n:100,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"DML",mean_estimate:1.987,mean_bias:-0.013,sd_estimate:0.35,mean_se:0.316,rmse:0.349,coverage:0.953,n:100,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"DML",mean_estimate:1.471,mean_bias:-0.529,sd_estimate:0.899,mean_se:0.974,rmse:1.042,coverage:1.0,n:100,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"DML",mean_estimate:1.999,mean_bias:-0.001,sd_estimate:0.235,mean_se:0.207,rmse:0.235,coverage:0.92,n:100,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"DML",mean_estimate:3.542,mean_bias:1.542,sd_estimate:0.378,mean_se:0.372,rmse:1.588,coverage:0.013,n:100,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"DML*",mean_estimate:1.989,mean_bias:-0.011,sd_estimate:0.302,mean_se:0.26,rmse:0.302,coverage:0.923,n:100,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"DML*",mean_estimate:1.724,mean_bias:-0.276,sd_estimate:0.573,mean_se:0.593,rmse:0.635,coverage:0.987,n:100,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"DML*",mean_estimate:1.999,mean_bias:-0.001,sd_estimate:0.235,mean_se:0.204,rmse:0.235,coverage:0.92,n:100,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"DML*",mean_estimate:3.542,mean_bias:1.542,sd_estimate:0.378,mean_se:0.367,rmse:1.588,coverage:0.013,n:100,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"TMLE",mean_estimate:1.994,mean_bias:-0.006,sd_estimate:0.244,mean_se:0.22,rmse:0.244,coverage:0.91,n:100,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"TMLE",mean_estimate:2.266,mean_bias:0.266,sd_estimate:0.455,mean_se:0.711,rmse:0.526,coverage:0.973,n:100,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"TMLE",mean_estimate:2.0,mean_bias:0.0,sd_estimate:0.232,mean_se:0.198,rmse:0.231,coverage:0.903,n:100,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"TMLE",mean_estimate:3.54,mean_bias:1.54,sd_estimate:0.378,mean_se:0.364,rmse:1.586,coverage:0.013,n:100,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"TMLE_adaptive",mean_estimate:1.994,mean_bias:-0.006,sd_estimate:0.244,mean_se:0.22,rmse:0.244,coverage:0.91,n:100,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"TMLE_adaptive",mean_estimate:2.267,mean_bias:0.267,sd_estimate:0.456,mean_se:0.711,rmse:0.528,coverage:0.973,n:100,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"TMLE_adaptive",mean_estimate:2.0,mean_bias:0.0,sd_estimate:0.232,mean_se:0.198,rmse:0.231,coverage:0.903,n:100,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"TMLE_adaptive",mean_estimate:3.54,mean_bias:1.54,sd_estimate:0.378,mean_se:0.364,rmse:1.586,coverage:0.013,n:100,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"IPW",mean_estimate:2.008,mean_bias:0.008,sd_estimate:0.38,mean_se:0.511,rmse:0.379,coverage:0.99,n:100,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"IPW",mean_estimate:2.008,mean_bias:0.008,sd_estimate:0.38,mean_se:0.511,rmse:0.379,coverage:0.99,n:100,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"IPW",mean_estimate:3.54,mean_bias:1.54,sd_estimate:0.378,mean_se:0.415,rmse:1.586,coverage:0.033,n:100,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"IPW",mean_estimate:3.54,mean_bias:1.54,sd_estimate:0.378,mean_se:0.415,rmse:1.586,coverage:0.033,n:100,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"AIPW",mean_estimate:1.995,mean_bias:-0.005,sd_estimate:0.261,mean_se:0.235,rmse:0.26,coverage:0.923,n:100,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"AIPW",mean_estimate:2.009,mean_bias:0.009,sd_estimate:0.345,mean_se:0.448,rmse:0.344,coverage:0.98,n:100,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"AIPW",mean_estimate:2.0,mean_bias:0.0,sd_estimate:0.232,mean_se:0.197,rmse:0.231,coverage:0.903,n:100,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"AIPW",mean_estimate:3.54,mean_bias:1.54,sd_estimate:0.378,mean_se:0.37,rmse:1.586,coverage:0.013,n:100,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"DML",mean_estimate:2.015,mean_bias:0.015,sd_estimate:0.629,mean_se:0.525,rmse:0.628,coverage:0.953,n:100,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"DML",mean_estimate:1.188,mean_bias:-0.812,sd_estimate:1.641,mean_se:1.659,rmse:1.829,coverage:0.97,n:100,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"DML",mean_estimate:2.017,mean_bias:0.017,sd_estimate:0.26,mean_se:0.208,rmse:0.26,coverage:0.867,n:100,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"DML",mean_estimate:4.176,mean_bias:2.176,sd_estimate:0.333,mean_se:0.337,rmse:2.201,coverage:0.0,n:100,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"DML*",mean_estimate:2.011,mean_bias:0.011,sd_estimate:0.489,mean_se:0.311,rmse:0.488,coverage:0.81,n:100,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"DML*",mean_estimate:1.803,mean_bias:-0.197,sd_estimate:0.97,mean_se:0.642,rmse:0.988,coverage:0.87,n:100,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"DML*",mean_estimate:2.017,mean_bias:0.017,sd_estimate:0.26,mean_se:0.205,rmse:0.26,coverage:0.867,n:100,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"DML*",mean_estimate:4.176,mean_bias:2.176,sd_estimate:0.333,mean_se:0.333,rmse:2.201,coverage:0.0,n:100,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"TMLE",mean_estimate:2.013,mean_bias:0.013,sd_estimate:0.294,mean_se:0.216,rmse:0.294,coverage:0.827,n:100,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"TMLE",mean_estimate:3.391,mean_bias:1.391,sd_estimate:0.792,mean_se:0.834,rmse:1.6,coverage:0.64,n:100,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"TMLE",mean_estimate:2.017,mean_bias:0.017,sd_estimate:0.258,mean_se:0.198,rmse:0.259,coverage:0.863,n:100,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"TMLE",mean_estimate:4.173,mean_bias:2.173,sd_estimate:0.334,mean_se:0.33,rmse:2.199,coverage:0.0,n:100,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"TMLE_adaptive",mean_estimate:2.013,mean_bias:0.013,sd_estimate:0.294,mean_se:0.216,rmse:0.294,coverage:0.827,n:100,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"TMLE_adaptive",mean_estimate:3.419,mean_bias:1.419,sd_estimate:0.808,mean_se:0.839,rmse:1.632,coverage:0.627,n:100,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"TMLE_adaptive",mean_estimate:2.017,mean_bias:0.017,sd_estimate:0.258,mean_se:0.198,rmse:0.259,coverage:0.863,n:100,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"TMLE_adaptive",mean_estimate:4.173,mean_bias:2.173,sd_estimate:0.334,mean_se:0.33,rmse:2.199,coverage:0.0,n:100,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"IPW",mean_estimate:2.016,mean_bias:0.016,sd_estimate:0.628,mean_se:0.589,rmse:0.627,coverage:0.95,n:100,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"IPW",mean_estimate:2.016,mean_bias:0.016,sd_estimate:0.628,mean_se:0.589,rmse:0.627,coverage:0.95,n:100,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"IPW",mean_estimate:4.173,mean_bias:2.173,sd_estimate:0.334,mean_se:0.387,rmse:2.199,coverage:0.0,n:100,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"IPW",mean_estimate:4.173,mean_bias:2.173,sd_estimate:0.334,mean_se:0.387,rmse:2.199,coverage:0.0,n:100,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"AIPW",mean_estimate:2.007,mean_bias:0.007,sd_estimate:0.369,mean_se:0.307,rmse:0.368,coverage:0.923,n:100,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"AIPW",mean_estimate:2.023,mean_bias:0.023,sd_estimate:0.582,mean_se:0.496,rmse:0.581,coverage:0.85,n:100,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"AIPW",mean_estimate:2.017,mean_bias:0.017,sd_estimate:0.258,mean_se:0.197,rmse:0.259,coverage:0.863,n:100,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"AIPW",mean_estimate:4.173,mean_bias:2.173,sd_estimate:0.334,mean_se:0.338,rmse:2.199,coverage:0.0,n:100,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"DML",mean_estimate:1.997,mean_bias:-0.003,sd_estimate:0.092,mean_se:0.098,rmse:0.092,coverage:0.97,n:500,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"DML",mean_estimate:1.953,mean_bias:-0.047,sd_estimate:0.113,mean_se:0.233,rmse:0.122,coverage:1.0,n:500,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"DML",mean_estimate:1.998,mean_bias:-0.002,sd_estimate:0.089,mean_se:0.09,rmse:0.089,coverage:0.957,n:500,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"DML",mean_estimate:3.049,mean_bias:1.049,sd_estimate:0.167,mean_se:0.17,rmse:1.062,coverage:0.0,n:500,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"DML*",mean_estimate:1.997,mean_bias:-0.003,sd_estimate:0.092,mean_se:0.097,rmse:0.092,coverage:0.967,n:500,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"DML*",mean_estimate:1.966,mean_bias:-0.034,sd_estimate:0.108,mean_se:0.212,rmse:0.113,coverage:1.0,n:500,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"DML*",mean_estimate:1.998,mean_bias:-0.002,sd_estimate:0.089,mean_se:0.09,rmse:0.089,coverage:0.957,n:500,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"DML*",mean_estimate:3.049,mean_bias:1.049,sd_estimate:0.167,mean_se:0.17,rmse:1.062,coverage:0.0,n:500,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"TMLE",mean_estimate:1.997,mean_bias:-0.003,sd_estimate:0.091,mean_se:0.096,rmse:0.091,coverage:0.967,n:500,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"TMLE",mean_estimate:2.01,mean_bias:0.01,sd_estimate:0.134,mean_se:0.263,rmse:0.134,coverage:1.0,n:500,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"TMLE",mean_estimate:1.999,mean_bias:-0.001,sd_estimate:0.089,mean_se:0.089,rmse:0.089,coverage:0.96,n:500,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"TMLE",mean_estimate:3.05,mean_bias:1.05,sd_estimate:0.167,mean_se:0.17,rmse:1.063,coverage:0.0,n:500,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"TMLE_adaptive",mean_estimate:1.997,mean_bias:-0.003,sd_estimate:0.091,mean_se:0.096,rmse:0.091,coverage:0.967,n:500,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"TMLE_adaptive",mean_estimate:2.01,mean_bias:0.01,sd_estimate:0.134,mean_se:0.263,rmse:0.134,coverage:1.0,n:500,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"TMLE_adaptive",mean_estimate:1.999,mean_bias:-0.001,sd_estimate:0.089,mean_se:0.089,rmse:0.089,coverage:0.96,n:500,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"TMLE_adaptive",mean_estimate:3.05,mean_bias:1.05,sd_estimate:0.167,mean_se:0.17,rmse:1.063,coverage:0.0,n:500,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"IPW",mean_estimate:2.0,mean_bias:0.0,sd_estimate:0.104,mean_se:0.203,rmse:0.103,coverage:1.0,n:500,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"IPW",mean_estimate:2.0,mean_bias:0.0,sd_estimate:0.104,mean_se:0.203,rmse:0.103,coverage:1.0,n:500,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"IPW",mean_estimate:3.05,mean_bias:1.05,sd_estimate:0.167,mean_se:0.192,rmse:1.063,coverage:0.0,n:500,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"IPW",mean_estimate:3.05,mean_bias:1.05,sd_estimate:0.167,mean_se:0.192,rmse:1.063,coverage:0.0,n:500,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"AIPW",mean_estimate:1.997,mean_bias:-0.003,sd_estimate:0.091,mean_se:0.096,rmse:0.091,coverage:0.967,n:500,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"AIPW",mean_estimate:2.001,mean_bias:0.001,sd_estimate:0.1,mean_se:0.178,rmse:0.1,coverage:1.0,n:500,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"AIPW",mean_estimate:1.999,mean_bias:-0.001,sd_estimate:0.089,mean_se:0.089,rmse:0.089,coverage:0.96,n:500,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"AIPW",mean_estimate:3.05,mean_bias:1.05,sd_estimate:0.167,mean_se:0.17,rmse:1.063,coverage:0.0,n:500,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"DML",mean_estimate:1.998,mean_bias:-0.002,sd_estimate:0.111,mean_se:0.113,rmse:0.111,coverage:0.953,n:500,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"DML",mean_estimate:1.907,mean_bias:-0.093,sd_estimate:0.224,mean_se:0.333,rmse:0.242,coverage:1.0,n:500,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"DML",mean_estimate:1.998,mean_bias:-0.002,sd_estimate:0.1,mean_se:0.09,rmse:0.1,coverage:0.917,n:500,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"DML",mean_estimate:3.521,mean_bias:1.521,sd_estimate:0.17,mean_se:0.163,rmse:1.53,coverage:0.0,n:500,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"DML*",mean_estimate:1.998,mean_bias:-0.002,sd_estimate:0.11,mean_se:0.11,rmse:0.11,coverage:0.953,n:500,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"DML*",mean_estimate:1.939,mean_bias:-0.061,sd_estimate:0.19,mean_se:0.272,rmse:0.2,coverage:1.0,n:500,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"DML*",mean_estimate:1.998,mean_bias:-0.002,sd_estimate:0.1,mean_se:0.09,rmse:0.1,coverage:0.913,n:500,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"DML*",mean_estimate:3.521,mean_bias:1.521,sd_estimate:0.17,mean_se:0.163,rmse:1.53,coverage:0.0,n:500,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"TMLE",mean_estimate:1.998,mean_bias:-0.002,sd_estimate:0.105,mean_se:0.105,rmse:0.105,coverage:0.94,n:500,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"TMLE",mean_estimate:2.055,mean_bias:0.055,sd_estimate:0.268,mean_se:0.403,rmse:0.273,coverage:0.973,n:500,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"TMLE",mean_estimate:1.997,mean_bias:-0.003,sd_estimate:0.099,mean_se:0.089,rmse:0.099,coverage:0.91,n:500,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"TMLE",mean_estimate:3.521,mean_bias:1.521,sd_estimate:0.169,mean_se:0.162,rmse:1.53,coverage:0.0,n:500,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"TMLE_adaptive",mean_estimate:1.998,mean_bias:-0.002,sd_estimate:0.105,mean_se:0.105,rmse:0.105,coverage:0.94,n:500,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"TMLE_adaptive",mean_estimate:2.057,mean_bias:0.057,sd_estimate:0.268,mean_se:0.402,rmse:0.274,coverage:0.973,n:500,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"TMLE_adaptive",mean_estimate:1.997,mean_bias:-0.003,sd_estimate:0.099,mean_se:0.089,rmse:0.099,coverage:0.91,n:500,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"TMLE_adaptive",mean_estimate:3.521,mean_bias:1.521,sd_estimate:0.169,mean_se:0.162,rmse:1.53,coverage:0.0,n:500,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"IPW",mean_estimate:1.997,mean_bias:-0.003,sd_estimate:0.168,mean_se:0.238,rmse:0.167,coverage:0.993,n:500,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"IPW",mean_estimate:1.997,mean_bias:-0.003,sd_estimate:0.168,mean_se:0.238,rmse:0.167,coverage:0.993,n:500,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"IPW",mean_estimate:3.521,mean_bias:1.521,sd_estimate:0.169,mean_se:0.185,rmse:1.53,coverage:0.0,n:500,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"IPW",mean_estimate:3.521,mean_bias:1.521,sd_estimate:0.169,mean_se:0.185,rmse:1.53,coverage:0.0,n:500,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"AIPW",mean_estimate:1.997,mean_bias:-0.003,sd_estimate:0.107,mean_se:0.107,rmse:0.107,coverage:0.95,n:500,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"AIPW",mean_estimate:1.994,mean_bias:-0.006,sd_estimate:0.164,mean_se:0.213,rmse:0.164,coverage:0.983,n:500,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"AIPW",mean_estimate:1.997,mean_bias:-0.003,sd_estimate:0.099,mean_se:0.089,rmse:0.099,coverage:0.91,n:500,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"AIPW",mean_estimate:3.521,mean_bias:1.521,sd_estimate:0.169,mean_se:0.163,rmse:1.53,coverage:0.0,n:500,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"DML",mean_estimate:1.99,mean_bias:-0.01,sd_estimate:0.199,mean_se:0.181,rmse:0.199,coverage:0.947,n:500,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"DML",mean_estimate:1.951,mean_bias:-0.049,sd_estimate:0.514,mean_se:0.624,rmse:0.516,coverage:0.943,n:500,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"DML",mean_estimate:1.999,mean_bias:-0.001,sd_estimate:0.12,mean_se:0.09,rmse:0.12,coverage:0.887,n:500,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"DML",mean_estimate:4.153,mean_bias:2.153,sd_estimate:0.158,mean_se:0.148,rmse:2.159,coverage:0.0,n:500,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"DML*",mean_estimate:1.992,mean_bias:-0.008,sd_estimate:0.213,mean_se:0.17,rmse:0.213,coverage:0.92,n:500,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"DML*",mean_estimate:1.959,mean_bias:-0.041,sd_estimate:0.522,mean_se:0.44,rmse:0.523,coverage:0.92,n:500,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"DML*",mean_estimate:1.999,mean_bias:-0.001,sd_estimate:0.12,mean_se:0.09,rmse:0.12,coverage:0.883,n:500,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"DML*",mean_estimate:4.153,mean_bias:2.153,sd_estimate:0.158,mean_se:0.148,rmse:2.159,coverage:0.0,n:500,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"TMLE",mean_estimate:1.996,mean_bias:-0.004,sd_estimate:0.155,mean_se:0.126,rmse:0.155,coverage:0.877,n:500,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"TMLE",mean_estimate:2.861,mean_bias:0.861,sd_estimate:0.585,mean_se:0.62,rmse:1.04,coverage:0.727,n:500,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"TMLE",mean_estimate:1.998,mean_bias:-0.002,sd_estimate:0.119,mean_se:0.089,rmse:0.119,coverage:0.88,n:500,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"TMLE",mean_estimate:4.153,mean_bias:2.153,sd_estimate:0.157,mean_se:0.148,rmse:2.158,coverage:0.0,n:500,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"TMLE_adaptive",mean_estimate:1.999,mean_bias:-0.001,sd_estimate:0.155,mean_se:0.121,rmse:0.154,coverage:0.873,n:500,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"TMLE_adaptive",mean_estimate:3.05,mean_bias:1.05,sd_estimate:0.551,mean_se:0.543,rmse:1.185,coverage:0.48,n:500,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"TMLE_adaptive",mean_estimate:1.998,mean_bias:-0.002,sd_estimate:0.119,mean_se:0.089,rmse:0.119,coverage:0.88,n:500,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"TMLE_adaptive",mean_estimate:4.153,mean_bias:2.153,sd_estimate:0.157,mean_se:0.148,rmse:2.158,coverage:0.0,n:500,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"IPW",mean_estimate:1.998,mean_bias:-0.002,sd_estimate:0.283,mean_se:0.309,rmse:0.282,coverage:0.943,n:500,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"IPW",mean_estimate:1.998,mean_bias:-0.002,sd_estimate:0.283,mean_se:0.309,rmse:0.282,coverage:0.943,n:500,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"IPW",mean_estimate:4.153,mean_bias:2.153,sd_estimate:0.157,mean_se:0.172,rmse:2.158,coverage:0.0,n:500,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"IPW",mean_estimate:4.153,mean_bias:2.153,sd_estimate:0.157,mean_se:0.172,rmse:2.158,coverage:0.0,n:500,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"AIPW",mean_estimate:1.992,mean_bias:-0.008,sd_estimate:0.165,mean_se:0.156,rmse:0.165,coverage:0.94,n:500,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"AIPW",mean_estimate:1.994,mean_bias:-0.006,sd_estimate:0.251,mean_se:0.27,rmse:0.251,coverage:0.903,n:500,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"AIPW",mean_estimate:1.998,mean_bias:-0.002,sd_estimate:0.119,mean_se:0.089,rmse:0.119,coverage:0.88,n:500,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"AIPW",mean_estimate:4.153,mean_bias:2.153,sd_estimate:0.157,mean_se:0.148,rmse:2.158,coverage:0.0,n:500,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"DML",mean_estimate:2.0,mean_bias:0.0,sd_estimate:0.07,mean_se:0.068,rmse:0.07,coverage:0.927,n:1000,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"DML",mean_estimate:1.977,mean_bias:-0.023,sd_estimate:0.086,mean_se:0.16,rmse:0.089,coverage:1.0,n:1000,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"DML",mean_estimate:2.0,mean_bias:0.0,sd_estimate:0.067,mean_se:0.063,rmse:0.067,coverage:0.923,n:1000,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"DML",mean_estimate:3.032,mean_bias:1.032,sd_estimate:0.12,mean_se:0.12,rmse:1.039,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"DML*",mean_estimate:2.0,mean_bias:0.0,sd_estimate:0.07,mean_se:0.068,rmse:0.07,coverage:0.927,n:1000,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"DML*",mean_estimate:1.983,mean_bias:-0.017,sd_estimate:0.083,mean_se:0.147,rmse:0.085,coverage:1.0,n:1000,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"DML*",mean_estimate:2.0,mean_bias:0.0,sd_estimate:0.067,mean_se:0.063,rmse:0.067,coverage:0.923,n:1000,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"DML*",mean_estimate:3.032,mean_bias:1.032,sd_estimate:0.12,mean_se:0.12,rmse:1.039,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"TMLE",mean_estimate:2.0,mean_bias:0.0,sd_estimate:0.07,mean_se:0.067,rmse:0.069,coverage:0.927,n:1000,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"TMLE",mean_estimate:2.005,mean_bias:0.005,sd_estimate:0.099,mean_se:0.183,rmse:0.099,coverage:1.0,n:1000,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"TMLE",mean_estimate:2.0,mean_bias:0.0,sd_estimate:0.067,mean_se:0.063,rmse:0.067,coverage:0.92,n:1000,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"TMLE",mean_estimate:3.032,mean_bias:1.032,sd_estimate:0.12,mean_se:0.12,rmse:1.039,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"TMLE_adaptive",mean_estimate:2.0,mean_bias:0.0,sd_estimate:0.07,mean_se:0.067,rmse:0.069,coverage:0.927,n:1000,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"TMLE_adaptive",mean_estimate:2.005,mean_bias:0.005,sd_estimate:0.099,mean_se:0.183,rmse:0.099,coverage:1.0,n:1000,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"TMLE_adaptive",mean_estimate:2.0,mean_bias:0.0,sd_estimate:0.067,mean_se:0.063,rmse:0.067,coverage:0.92,n:1000,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"TMLE_adaptive",mean_estimate:3.032,mean_bias:1.032,sd_estimate:0.12,mean_se:0.12,rmse:1.039,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"IPW",mean_estimate:2.002,mean_bias:0.002,sd_estimate:0.078,mean_se:0.143,rmse:0.078,coverage:1.0,n:1000,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"IPW",mean_estimate:2.002,mean_bias:0.002,sd_estimate:0.078,mean_se:0.143,rmse:0.078,coverage:1.0,n:1000,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"IPW",mean_estimate:3.032,mean_bias:1.032,sd_estimate:0.12,mean_se:0.136,rmse:1.039,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"IPW",mean_estimate:3.032,mean_bias:1.032,sd_estimate:0.12,mean_se:0.136,rmse:1.039,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"default",spec:"both_correct",method:"AIPW",mean_estimate:2.0,mean_bias:0.0,sd_estimate:0.069,mean_se:0.067,rmse:0.069,coverage:0.927,n:1000,model:"linear"},
+  {scenario:"default",spec:"g_wrong",method:"AIPW",mean_estimate:2.002,mean_bias:0.002,sd_estimate:0.077,mean_se:0.125,rmse:0.077,coverage:0.993,n:1000,model:"linear"},
+  {scenario:"default",spec:"m_wrong",method:"AIPW",mean_estimate:2.0,mean_bias:0.0,sd_estimate:0.067,mean_se:0.063,rmse:0.067,coverage:0.92,n:1000,model:"linear"},
+  {scenario:"default",spec:"both_wrong",method:"AIPW",mean_estimate:3.032,mean_bias:1.032,sd_estimate:0.12,mean_se:0.12,rmse:1.039,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"DML",mean_estimate:2.004,mean_bias:0.004,sd_estimate:0.076,mean_se:0.077,rmse:0.076,coverage:0.96,n:1000,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"DML",mean_estimate:1.957,mean_bias:-0.043,sd_estimate:0.14,mean_se:0.222,rmse:0.146,coverage:1.0,n:1000,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"DML",mean_estimate:2.003,mean_bias:0.003,sd_estimate:0.071,mean_se:0.063,rmse:0.071,coverage:0.91,n:1000,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"DML",mean_estimate:3.513,mean_bias:1.513,sd_estimate:0.112,mean_se:0.115,rmse:1.517,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"DML*",mean_estimate:2.004,mean_bias:0.004,sd_estimate:0.076,mean_se:0.076,rmse:0.076,coverage:0.96,n:1000,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"DML*",mean_estimate:1.972,mean_bias:-0.028,sd_estimate:0.126,mean_se:0.187,rmse:0.129,coverage:1.0,n:1000,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"DML*",mean_estimate:2.003,mean_bias:0.003,sd_estimate:0.071,mean_se:0.063,rmse:0.071,coverage:0.907,n:1000,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"DML*",mean_estimate:3.513,mean_bias:1.513,sd_estimate:0.112,mean_se:0.115,rmse:1.517,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"TMLE",mean_estimate:2.004,mean_bias:0.004,sd_estimate:0.075,mean_se:0.075,rmse:0.075,coverage:0.95,n:1000,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"TMLE",mean_estimate:2.024,mean_bias:0.024,sd_estimate:0.216,mean_se:0.303,rmse:0.217,coverage:0.987,n:1000,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"TMLE",mean_estimate:2.003,mean_bias:0.003,sd_estimate:0.071,mean_se:0.063,rmse:0.071,coverage:0.91,n:1000,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"TMLE",mean_estimate:3.513,mean_bias:1.513,sd_estimate:0.112,mean_se:0.115,rmse:1.517,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"TMLE_adaptive",mean_estimate:2.004,mean_bias:0.004,sd_estimate:0.075,mean_se:0.075,rmse:0.075,coverage:0.95,n:1000,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"TMLE_adaptive",mean_estimate:2.024,mean_bias:0.024,sd_estimate:0.216,mean_se:0.303,rmse:0.217,coverage:0.987,n:1000,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"TMLE_adaptive",mean_estimate:2.003,mean_bias:0.003,sd_estimate:0.071,mean_se:0.063,rmse:0.071,coverage:0.91,n:1000,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"TMLE_adaptive",mean_estimate:3.513,mean_bias:1.513,sd_estimate:0.112,mean_se:0.115,rmse:1.517,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"IPW",mean_estimate:2.004,mean_bias:0.004,sd_estimate:0.107,mean_se:0.165,rmse:0.107,coverage:0.997,n:1000,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"IPW",mean_estimate:2.004,mean_bias:0.004,sd_estimate:0.107,mean_se:0.165,rmse:0.107,coverage:0.997,n:1000,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"IPW",mean_estimate:3.513,mean_bias:1.513,sd_estimate:0.112,mean_se:0.131,rmse:1.517,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"IPW",mean_estimate:3.513,mean_bias:1.513,sd_estimate:0.112,mean_se:0.131,rmse:1.517,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"mild",spec:"both_correct",method:"AIPW",mean_estimate:2.004,mean_bias:0.004,sd_estimate:0.075,mean_se:0.075,rmse:0.075,coverage:0.953,n:1000,model:"linear"},
+  {scenario:"mild",spec:"g_wrong",method:"AIPW",mean_estimate:2.004,mean_bias:0.004,sd_estimate:0.105,mean_se:0.146,rmse:0.104,coverage:0.993,n:1000,model:"linear"},
+  {scenario:"mild",spec:"m_wrong",method:"AIPW",mean_estimate:2.003,mean_bias:0.003,sd_estimate:0.071,mean_se:0.063,rmse:0.071,coverage:0.907,n:1000,model:"linear"},
+  {scenario:"mild",spec:"both_wrong",method:"AIPW",mean_estimate:3.513,mean_bias:1.513,sd_estimate:0.112,mean_se:0.115,rmse:1.517,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"DML",mean_estimate:2.002,mean_bias:0.002,sd_estimate:0.125,mean_se:0.124,rmse:0.125,coverage:0.94,n:1000,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"DML",mean_estimate:2.033,mean_bias:0.033,sd_estimate:0.335,mean_se:0.434,rmse:0.336,coverage:0.953,n:1000,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"DML",mean_estimate:2.005,mean_bias:0.005,sd_estimate:0.086,mean_se:0.063,rmse:0.086,coverage:0.87,n:1000,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"DML",mean_estimate:4.148,mean_bias:2.148,sd_estimate:0.102,mean_se:0.105,rmse:2.151,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"DML*",mean_estimate:2.002,mean_bias:0.002,sd_estimate:0.155,mean_se:0.126,rmse:0.155,coverage:0.933,n:1000,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"DML*",mean_estimate:1.99,mean_bias:-0.01,sd_estimate:0.418,mean_se:0.347,rmse:0.417,coverage:0.92,n:1000,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"DML*",mean_estimate:2.005,mean_bias:0.005,sd_estimate:0.086,mean_se:0.063,rmse:0.086,coverage:0.87,n:1000,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"DML*",mean_estimate:4.148,mean_bias:2.148,sd_estimate:0.102,mean_se:0.104,rmse:2.151,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"TMLE",mean_estimate:2.004,mean_bias:0.004,sd_estimate:0.109,mean_se:0.095,rmse:0.109,coverage:0.903,n:1000,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"TMLE",mean_estimate:2.696,mean_bias:0.696,sd_estimate:0.476,mean_se:0.538,rmse:0.843,coverage:0.75,n:1000,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"TMLE",mean_estimate:2.005,mean_bias:0.005,sd_estimate:0.086,mean_se:0.063,rmse:0.086,coverage:0.87,n:1000,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"TMLE",mean_estimate:4.148,mean_bias:2.148,sd_estimate:0.102,mean_se:0.104,rmse:2.151,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"TMLE_adaptive",mean_estimate:2.004,mean_bias:0.004,sd_estimate:0.108,mean_se:0.09,rmse:0.108,coverage:0.883,n:1000,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"TMLE_adaptive",mean_estimate:2.913,mean_bias:0.913,sd_estimate:0.468,mean_se:0.448,rmse:1.026,coverage:0.48,n:1000,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"TMLE_adaptive",mean_estimate:2.005,mean_bias:0.005,sd_estimate:0.086,mean_se:0.063,rmse:0.086,coverage:0.87,n:1000,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"TMLE_adaptive",mean_estimate:4.148,mean_bias:2.148,sd_estimate:0.102,mean_se:0.104,rmse:2.151,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"IPW",mean_estimate:2.014,mean_bias:0.014,sd_estimate:0.179,mean_se:0.222,rmse:0.18,coverage:0.957,n:1000,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"IPW",mean_estimate:2.014,mean_bias:0.014,sd_estimate:0.179,mean_se:0.222,rmse:0.18,coverage:0.957,n:1000,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"IPW",mean_estimate:4.148,mean_bias:2.148,sd_estimate:0.102,mean_se:0.122,rmse:2.151,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"IPW",mean_estimate:4.148,mean_bias:2.148,sd_estimate:0.102,mean_se:0.122,rmse:2.151,coverage:0.0,n:1000,model:"linear"},
+  {scenario:"severe",spec:"both_correct",method:"AIPW",mean_estimate:2.005,mean_bias:0.005,sd_estimate:0.114,mean_se:0.11,rmse:0.114,coverage:0.943,n:1000,model:"linear"},
+  {scenario:"severe",spec:"g_wrong",method:"AIPW",mean_estimate:2.012,mean_bias:0.012,sd_estimate:0.16,mean_se:0.193,rmse:0.16,coverage:0.95,n:1000,model:"linear"},
+  {scenario:"severe",spec:"m_wrong",method:"AIPW",mean_estimate:2.005,mean_bias:0.005,sd_estimate:0.086,mean_se:0.063,rmse:0.086,coverage:0.87,n:1000,model:"linear"},
+  {scenario:"severe",spec:"both_wrong",method:"AIPW",mean_estimate:4.148,mean_bias:2.148,sd_estimate:0.102,mean_se:0.105,rmse:2.151,coverage:0.0,n:1000,model:"linear"}
+];
+
+// ── STATE ────────────────────────────────────────────────────────────────────
+const STATE = {
+  metric:   'mean_bias',
+  view:     'facet',
+  tab:      'chart',
+  method:   new Set(),
+  scenario: new Set(),
+  spec:     new Set(),
+  n:        new Set(),
+};
+
+// NOTE: g_wrong = Outcome model wrong, m_wrong = Propensity score wrong
+const SPEC_LABELS = {
+  both_correct: 'Both Correct',
+  g_wrong:      'Outcome Wrong',
+  m_wrong:      'PS Wrong',
+  both_wrong:   'Both Wrong',
+};
+const METRIC_LABELS = {
+  mean_bias:     '|Mean Bias|',
+  mean_estimate: 'Mean Estimate',
+  rmse:          'RMSE',
+  coverage:      'CI Coverage',
+  sd_estimate:   'SD of Estimate',
+  mean_se:       'Mean SE',
+};
+
+const PLOTLY_LAYOUT_BASE = {
+  paper_bgcolor: 'transparent',
+  plot_bgcolor:  'transparent',
+  font: { family: 'IBM Plex Mono, monospace', color: '#e2e8f0', size: 11 },
+  margin: { t: 40, b: 60, l: 60, r: 20 },
+  legend: { bgcolor: 'transparent', bordercolor: '#2a2f45', borderwidth: 1, font: { size: 11 } },
+};
+
+function assignColors(methods) {
+  COLORS = {};
+  methods.forEach((m, i) => { COLORS[m] = PALETTE[i % PALETTE.length]; });
+}
+
+function buildPills(dim, values, activeSet) {
+  const container = document.getElementById(`pills-${dim}`);
+  container.innerHTML = '';
+  values.forEach(val => {
+    const pill = document.createElement('span');
+    pill.className = 'pill' + (activeSet.has(val) ? ' active' : '');
+    pill.dataset.dim = dim;
+    pill.dataset.key = val;
+    pill.textContent = val;
+    pill.addEventListener('click', () => togglePill(dim, val, pill));
+    if (dim === 'method' && activeSet.has(val)) {
+      pill.style.backgroundColor = COLORS[val] || '#888';
+      pill.style.borderColor = 'transparent';
+      pill.style.color = '#0d0f14';
+    }
+    container.appendChild(pill);
+  });
+}
+
+function buildNPills(ns, activeSet) {
+  const container = document.getElementById('pills-n');
+  container.innerHTML = '';
+  ns.forEach(n => {
+    const pill = document.createElement('span');
+    pill.className = 'pill' + (activeSet.has(n) ? ' active' : '');
+    pill.dataset.dim = 'n';
+    pill.dataset.key = String(n);
+    pill.textContent = String(n);
+    pill.addEventListener('click', () => toggleNPill(n));
+    container.appendChild(pill);
+  });
+}
+
+function buildLegend(methods) {
+  const strip = document.getElementById('legend-strip');
+  strip.innerHTML = '';
+  methods.forEach(m => {
+    const item = document.createElement('div');
+    item.className = 'leg-item';
+    item.innerHTML = `<div class="leg-dot" style="background:${COLORS[m]}"></div>${m}`;
+    strip.appendChild(item);
+  });
+}
+
+function togglePill(dim, key, pillEl) {
+  const set = STATE[dim];
+  if (set.has(key)) {
+    if (set.size === 1) return;
+    set.delete(key);
+    pillEl.classList.remove('active');
+    if (dim === 'method') { pillEl.style.backgroundColor = ''; pillEl.style.borderColor = ''; pillEl.style.color = ''; }
+  } else {
+    set.add(key);
+    pillEl.classList.add('active');
+    if (dim === 'method') { pillEl.style.backgroundColor = COLORS[key] || '#888'; pillEl.style.borderColor = 'transparent'; pillEl.style.color = '#0d0f14'; }
+  }
+  render();
+}
+
+function toggleNPill(n) {
+  STATE.n = new Set([n]);
+  document.querySelectorAll('#pills-n .pill').forEach(p => {
+    p.classList.toggle('active', Number(p.dataset.key) === n);
+  });
+  render();
+}
+
+function filtered() {
+  return RAW.filter(d =>
+    STATE.method.has(d.method) && STATE.scenario.has(d.scenario) &&
+    STATE.spec.has(d.spec) && STATE.n.has(d.n)
+  );
+}
+
+function initFromData() {
+  ALL_METHODS   = [...new Set(RAW.map(d => d.method))];
+  ALL_SCENARIOS = [...new Set(RAW.map(d => d.scenario))];
+  ALL_SPECS     = [...new Set(RAW.map(d => d.spec))];
+  ALL_NS        = [...new Set(RAW.map(d => d.n))].sort((a, b) => a - b);
+
+  assignColors(ALL_METHODS);
+  STATE.method   = new Set(ALL_METHODS);
+  STATE.scenario = new Set(ALL_SCENARIOS);
+  STATE.spec     = new Set(ALL_SPECS);
+  STATE.n        = new Set([ALL_NS[0]]);
+
+  buildPills('method',   ALL_METHODS,   STATE.method);
+  buildPills('scenario', ALL_SCENARIOS, STATE.scenario);
+  buildPills('spec',     ALL_SPECS,     STATE.spec);
+  buildNPills(ALL_NS, STATE.n);
+  buildLegend(ALL_METHODS);
+}
+
+// ── CHART RENDERERS ──────────────────────────────────────────────────────────
+function specLabel(s) { return SPEC_LABELS[s] || s; }
+
+// mean_bias는 항상 절댓값으로 표시 (방향보다 "얼마나 틀렸는지"가 더 중요한 진단 지표)
+function getMetricValue(row, metric) {
+  if (!row) return null;
+  const v = row[metric];
+  if (v == null) return null;
+  return metric === 'mean_bias' ? Math.abs(v) : v;
+}
+
+function getMetricShapes(metric, scenario_count, domains) {
+  if (metric === 'coverage') {
+    return Array.from({length: scenario_count}, (_, i) => ({
+      type:'line', xref:`x${i+1} domain`, yref:`y${i+1}`,
+      x0:0, x1:1, y0:0.95, y1:0.95,
+      line:{ color:'#5b8dee', width:1.5, dash:'dot' }
+    }));
+  }
+  if (metric === 'mean_bias') {
+    // |bias| 지표이므로 0이 이상적 하한, 0.1을 "허용 가능" 임계값으로 표시
+    const shapes = [];
+    Array.from({length: scenario_count}).forEach((_, i) => {
+      shapes.push({
+        type:'rect', xref:`x${i+1} domain`, yref:`y${i+1}`,
+        x0:0, x1:1, y0:0, y1:0.1,
+        fillcolor:'rgba(62,207,142,0.08)', line:{width:0},
+        layer:'below',
+      });
+      shapes.push({
+        type:'line', xref:`x${i+1} domain`, yref:`y${i+1}`,
+        x0:0, x1:1, y0:0.1, y1:0.1,
+        line:{ color:'#3ecf8e', width:1.2, dash:'dot' }
+      });
+    });
+    return shapes;
+  }
+  if (metric === 'mean_estimate') {
+    return Array.from({length: scenario_count}, (_, i) => ({
+      type:'line', xref:`x${i+1} domain`, yref:`y${i+1}`,
+      x0:0, x1:1, y0:2, y1:2,
+      line:{ color:'#3ecf8e', width:1.5, dash:'dot' }
+    }));
+  }
+  return [];
+}
+
+function renderFacet(data, metric) {
+  const scenarios = ALL_SCENARIOS.filter(s => STATE.scenario.has(s));
+  const traces = [];
+
+  ALL_METHODS.filter(m => STATE.method.has(m)).forEach(method => {
+    scenarios.forEach((sc, si) => {
+      const sub = data.filter(d => d.method === method && d.scenario === sc);
+      const specs = ALL_SPECS.filter(s => STATE.spec.has(s));
+      traces.push({
+        type: 'bar',
+        name: method,
+        x: specs.map(s => specLabel(s)),
+        y: specs.map(s => { const row = sub.find(d => d.spec === s); return getMetricValue(row, metric); }),
+        marker: { color: COLORS[method], opacity: 0.85 },
+        xaxis: `x${si+1}`, yaxis: `y${si+1}`,
+        legendgroup: method,
+        showlegend: si === 0,
+        hovertemplate: `<b>${method}</b> | ${sc}<br>${METRIC_LABELS[metric]}: %{y:.3f}<extra></extra>`,
+      });
+    });
+  });
+
+  const n = scenarios.length;
+  const domains = scenarios.map((_, i) => [i/n + 0.02, (i+1)/n - 0.02]);
+  const SCEN_COLORS = { default:'#8b9cf7', mild:'#f59e0b', severe:'#ef4444' };
+
+  const layout = {
+    ...PLOTLY_LAYOUT_BASE,
+    barmode: 'group',
+    annotations: scenarios.map((sc, i) => ({
+      x: (domains[i][0]+domains[i][1])/2, y: 1.06, xref:'paper', yref:'paper',
+      text: sc.toUpperCase(), showarrow: false,
+      font: { size: 11, color: SCEN_COLORS[sc] || '#e2e8f0' },
+    })),
+    shapes: getMetricShapes(metric, scenarios.length, domains),
+  };
+
+  scenarios.forEach((sc, i) => {
+    const xi = i === 0 ? 'xaxis' : `xaxis${i+1}`;
+    const yi = i === 0 ? 'yaxis' : `yaxis${i+1}`;
+    layout[xi] = { domain: domains[i], color:'#7a8099', gridcolor:'#2a2f45', zeroline: false };
+    layout[yi] = { color:'#7a8099', gridcolor:'#2a2f45', zeroline: true, zerolinecolor:'#5b8dee',
+                   title: i===0 ? METRIC_LABELS[metric] : '' };
+    if (metric === 'coverage') layout[yi].range = [-0.05, 1.1];
+    if (metric === 'mean_bias') layout[yi].rangemode = 'tozero';
+  });
+
+  Plotly.react('main-chart', traces, layout, {responsive:true, displayModeBar:false});
+}
+
+function renderOverlay(data, metric) {
+  const traces = [];
+  ALL_METHODS.filter(m => STATE.method.has(m)).forEach(method => {
+    ALL_SPECS.filter(s => STATE.spec.has(s)).forEach(spec => {
+      ALL_SCENARIOS.filter(sc => STATE.scenario.has(sc)).forEach(sc => {
+        const sub = data.filter(d => d.method===method && d.spec===spec && d.scenario===sc).sort((a,b)=>a.n-b.n);
+        if (!sub.length) return;
+        const dash = spec==='both_correct'?'solid':spec==='g_wrong'?'dash':spec==='m_wrong'?'dot':'dashdot';
+        traces.push({
+          type:'scatter', mode:'lines+markers',
+          name:`${method} · ${specLabel(spec)}`,
+          x: sub.map(d=>d.n), y: sub.map(d=>getMetricValue(d, metric)),
+          line:{ color: COLORS[method], width:1.8, dash },
+          marker:{ size:6, color: COLORS[method] },
+          legendgroup: method,
+          hovertemplate:`<b>${method}</b> ${specLabel(spec)} | ${sc}<br>n=%{x}  ${METRIC_LABELS[metric]}=%{y:.3f}<extra></extra>`,
+        });
+      });
+    });
+  });
+
+  const refLine = metric === 'coverage' ? 0.95 : metric === 'mean_bias' ? 0.1 : metric === 'mean_estimate' ? 2 : null;
+  const layout = {
+    ...PLOTLY_LAYOUT_BASE,
+    xaxis:{ title:'Sample Size (n)', tickvals: ALL_NS, type:'log', color:'#7a8099', gridcolor:'#2a2f45' },
+    yaxis:{ title: METRIC_LABELS[metric], color:'#7a8099', gridcolor:'#2a2f45',
+            ...(metric==='coverage' ? {range:[-0.05,1.1]} : {}),
+            ...(metric==='mean_bias' ? {rangemode:'tozero'} : {}) },
+    shapes: refLine !== null ? [{type:'line',xref:'paper',yref:'y',x0:0,x1:1,y0:refLine,y1:refLine,line:{color:'#5b8dee',width:1.5,dash:'dot'}}] : [],
+  };
+
+  Plotly.react('main-chart', traces, layout, {responsive:true, displayModeBar:false});
+}
+
+function renderHeatmap(data, metric) {
+  const methods   = ALL_METHODS.filter(m => STATE.method.has(m));
+  const specs     = ALL_SPECS.filter(s => STATE.spec.has(s));
+  const scenarios = ALL_SCENARIOS.filter(s => STATE.scenario.has(s));
+  const ns        = ALL_NS.filter(n => STATE.n.has(n));
+
+  const rowLabels = [];
+  methods.forEach(m => specs.forEach(s => rowLabels.push(`${m} · ${specLabel(s)}`)));
+
+  const colLabels = [];
+  scenarios.forEach(sc => ns.forEach(n => colLabels.push(`${sc}\nn=${n}`)));
+
+  const z = rowLabels.map((_, ri) => {
+    const parts = rowLabels[ri].split(' · ');
+    const method = parts[0];
+    const spLabel = parts.slice(1).join(' · ');
+    const spec = ALL_SPECS.find(k => specLabel(k) === spLabel) || spLabel;
+    return colLabels.map((_, ci) => {
+      const scn = scenarios[Math.floor(ci/ns.length)];
+      const n   = ns[ci % ns.length];
+      const row = data.find(d => d.method===method && d.spec===spec && d.scenario===scn && d.n===n);
+      return getMetricValue(row, metric);
+    });
+  });
+
+  const colorscale = metric==='coverage'
+    ? [[0,'#ef4444'],[0.9,'#f59e0b'],[0.95,'#3ecf8e'],[1,'#3ecf8e']]
+    : [[0,'#3ecf8e'],[0.3,'#60a5fa'],[0.7,'#f59e0b'],[1,'#ef4444']];
+
+  const trace = {
+    type:'heatmap', z, x:colLabels, y:rowLabels,
+    colorscale, colorbar:{ tickcolor:'#7a8099', tickfont:{color:'#e2e8f0',size:10} },
+    hovertemplate: 'Row: %{y}<br>Col: %{x}<br>Value: %{z:.3f}<extra></extra>',
+    ...(metric === 'mean_bias' ? { zmin: 0 } : {}),
+  };
+
+  const layout = {
+    ...PLOTLY_LAYOUT_BASE,
+    margin:{ t:40, b:80, l:200, r:60 },
+    xaxis:{ color:'#7a8099', tickangle:-30 },
+    yaxis:{ color:'#7a8099', automargin:true },
+  };
+
+  Plotly.react('main-chart', [trace], layout, {responsive:true, displayModeBar:false});
+}
+
+function renderConvergence() {
+  const scenarios = ALL_SCENARIOS.filter(s => STATE.scenario.has(s));
+  const traces = [];
+  ALL_METHODS.filter(m => STATE.method.has(m)).forEach(method => {
+    ALL_SPECS.filter(s => STATE.spec.has(s)).forEach(spec => {
+      scenarios.forEach((sc, si) => {
+        const sub = RAW.filter(d => d.method===method && d.spec===spec && d.scenario===sc).sort((a,b)=>a.n-b.n);
+        const dash = spec==='both_correct'?'solid':spec==='g_wrong'?'dash':spec==='m_wrong'?'dot':'dashdot';
+        traces.push({
+          type:'scatter', mode:'lines+markers',
+          name:`${method} · ${specLabel(spec)}`,
+          x: sub.map(d=>d.n), y: sub.map(d=>d.rmse),
+          line:{ color: COLORS[method], dash, width:1.8 }, marker:{ size:6 },
+          xaxis:`x${si+1}`, yaxis:`y${si+1}`,
+          legendgroup:`${method}-${spec}`, showlegend: si===0,
+          hovertemplate:`${method} ${specLabel(spec)}<br>n=%{x} RMSE=%{y:.3f}<extra></extra>`,
+        });
+      });
+    });
+  });
+
+  const n = scenarios.length;
+  const domains = scenarios.map((_, i) => [i/n+0.02,(i+1)/n-0.02]);
+  const SCEN_COLORS = { default:'#8b9cf7', mild:'#f59e0b', severe:'#ef4444' };
+  const layout = { ...PLOTLY_LAYOUT_BASE, annotations: scenarios.map((sc,i)=>({
+    x:(domains[i][0]+domains[i][1])/2, y:1.06, xref:'paper', yref:'paper',
+    text:sc.toUpperCase(), showarrow:false, font:{size:11, color:SCEN_COLORS[sc]||'#e2e8f0'},
+  }))};
+  scenarios.forEach((sc,i)=>{
+    layout[i===0?'xaxis':`xaxis${i+1}`]={ domain:domains[i], type:'log', tickvals:ALL_NS, color:'#7a8099', gridcolor:'#2a2f45', title:'n' };
+    layout[i===0?'yaxis':`yaxis${i+1}`]={ color:'#7a8099', gridcolor:'#2a2f45', title:i===0?'RMSE':'' };
+  });
+  Plotly.react('main-chart', traces, layout, {responsive:true, displayModeBar:false});
+}
+
+function renderDR() {
+  const selectedN = [...STATE.n][0];
+  const specs = ALL_SPECS.filter(s => STATE.spec.has(s));
+  const scenarios = ALL_SCENARIOS.filter(s => STATE.scenario.has(s));
+  const traces = [];
+  ALL_METHODS.filter(m => STATE.method.has(m)).forEach(method => {
+    scenarios.forEach((sc, si) => {
+      const sub = RAW.filter(d=>d.method===method&&d.scenario===sc&&d.n===selectedN);
+      traces.push({
+        type:'bar', name:method,
+        x: specs.map(s=>specLabel(s)),
+        y: specs.map(s=>{ const r=sub.find(d=>d.spec===s); return r?Math.abs(r.mean_bias):null; }),
+        marker:{ color: COLORS[method], opacity:0.85 },
+        xaxis:`x${si+1}`, yaxis:`y${si+1}`,
+        legendgroup:method, showlegend:si===0,
+        hovertemplate:`<b>${method}</b><br>|Bias|=%{y:.3f}<extra></extra>`,
+      });
+    });
+  });
+
+  const n = scenarios.length;
+  const domains = scenarios.map((_,i)=>[i/n+0.02,(i+1)/n-0.02]);
+  const SCEN_COLORS = { default:'#8b9cf7', mild:'#f59e0b', severe:'#ef4444' };
+  const layout = { ...PLOTLY_LAYOUT_BASE, barmode:'group',
+    annotations: scenarios.map((sc,i)=>({
+      x:(domains[i][0]+domains[i][1])/2, y:1.06, xref:'paper', yref:'paper',
+      text:sc.toUpperCase(), showarrow:false, font:{size:11, color:SCEN_COLORS[sc]||'#e2e8f0'},
+    }))
+  };
+  scenarios.forEach((sc,i)=>{
+    layout[i===0?'xaxis':`xaxis${i+1}`]={ domain:domains[i], color:'#7a8099', gridcolor:'#2a2f45' };
+    layout[i===0?'yaxis':`yaxis${i+1}`]={ color:'#7a8099', gridcolor:'#2a2f45', title:i===0?`|Mean Bias|  (n=${selectedN})`:'' };
+  });
+  layout.shapes = scenarios.map((_,i)=>({
+    type:'line', xref:`x${i+1} domain`, yref:`y${i+1}`,
+    x0:0,x1:1,y0:0.1,y1:0.1,
+    line:{color:'#5b8dee',width:1,dash:'dot'}
+  }));
+  Plotly.react('main-chart', traces, layout, {responsive:true, displayModeBar:false});
+}
+
+function renderTable() {
+  const data = filtered();
+  if (!data.length) {
+    document.getElementById('table-wrap').innerHTML='<p style="color:var(--muted);padding:16px">No data matches filters.</p>';
+    return;
+  }
+
+  const coverageBadge = v => {
+    const cls = v >= 0.93 ? 'good' : v >= 0.8 ? 'warn' : 'bad';
+    return `<span class="badge ${cls}">${v.toFixed(3)}</span>`;
+  };
+  const biasBadge = v => {
+    const av = Math.abs(v);
+    const cls = av < 0.1 ? 'good' : av < 0.5 ? 'warn' : 'bad';
+    return `<span class="badge ${cls}">${av.toFixed(3)}</span>`;
+  };
+  const estimateBadge = v => {
+    const diff = Math.abs(v - 2);
+    const cls = diff < 0.1 ? 'good' : diff < 0.5 ? 'warn' : 'bad';
+    return `<span class="badge ${cls}">${v.toFixed(3)}</span>`;
+  };
+
+  const rows = data.sort((a,b)=>
+    ALL_SCENARIOS.indexOf(a.scenario)-ALL_SCENARIOS.indexOf(b.scenario)||
+    a.n-b.n||a.method.localeCompare(b.method)
+  ).map(d => `<tr>
+    <td>${d.scenario}</td>
+    <td>${specLabel(d.spec)}</td>
+    <td style="color:${COLORS[d.method]||'#e2e8f0'};font-weight:600">${d.method}</td>
+    <td>${d.n}</td>
+    <td>${estimateBadge(d.mean_estimate)}</td>
+    <td>${biasBadge(d.mean_bias)}</td>
+    <td>${(d.rmse||0).toFixed(3)}</td>
+    <td>${coverageBadge(d.coverage)}</td>
+    <td>${(d.sd_estimate||0).toFixed(3)}</td>
+    <td>${(d.mean_se||0).toFixed(3)}</td>
+  </tr>`).join('');
+
+  document.getElementById('table-wrap').innerHTML = `
+    <div class="summary-wrap">
+      <table>
+        <thead><tr>
+          <th>Scenario</th><th>Spec</th><th>Method</th><th>n</th>
+          <th>Mean Est.</th><th>|Bias|</th><th>RMSE</th><th>Coverage</th><th>SD</th><th>SE</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
+}
+
+// ── DISPATCH ─────────────────────────────────────────────────────────────────
+function render() {
+  const data = filtered();
+  const tab = STATE.tab;
+  const chartEl = document.getElementById('main-chart');
+  const tableEl = document.getElementById('table-wrap');
+
+  chartEl.style.display = (tab==='table') ? 'none' : 'block';
+  tableEl.style.display = (tab==='table') ? 'block' : 'none';
+
+  const selectedN = [...STATE.n][0];
+  const titles = {
+    chart:       `${METRIC_LABELS[STATE.metric]} · ${STATE.view.charAt(0).toUpperCase()+STATE.view.slice(1)}`,
+    table:       'Simulation Results Table',
+    convergence: 'RMSE Convergence by Sample Size',
+    dr:          `Double Robustness Check — |Bias| at n=${selectedN}`,
+  };
+  document.getElementById('chart-title').textContent = titles[tab];
+
+  if (tab === 'table')      { renderTable(); return; }
+  if (tab === 'convergence'){ renderConvergence(); return; }
+  if (tab === 'dr')         { renderDR(); return; }
+
+  if (STATE.view === 'facet')   renderFacet(data, STATE.metric);
+  if (STATE.view === 'overlay') renderOverlay(data, STATE.metric);
+  if (STATE.view === 'heatmap') renderHeatmap(data, STATE.metric);
+}
+
+// ── CONTROLS ─────────────────────────────────────────────────────────────────
+function setMetric(btn) {
+  document.querySelectorAll('.metric-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  STATE.metric = btn.dataset.metric;
+  render();
+}
+function setView(v) {
+  STATE.view = v;
+  document.querySelectorAll('.view-btn').forEach(b => b.classList.toggle('active', b.dataset.view===v));
+  render();
+}
+function setTab(t) {
+  STATE.tab = t;
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab===t));
+  render();
+}
+
+// ── CSV LOADER ───────────────────────────────────────────────────────────────
+function loadCSV(file) {
+  Papa.parse(file, {
+    header: true, dynamicTyping: true, skipEmptyLines: true,
+    complete: function(results) {
+      const data = results.data;
+      if (!data.length) { alert('CSV 파일이 비어있습니다.'); return; }
+      const required = ['scenario','spec','method','mean_estimate','mean_bias','rmse','coverage','n'];
+      const cols = Object.keys(data[0]);
+      const missing = required.filter(c => !cols.includes(c));
+      if (missing.length) { alert(`필수 컬럼 없음: ${missing.join(', ')}`); return; }
+      RAW.length = 0;
+      data.forEach(r => RAW.push(r));
+      initFromData();
+      const modelName = data[0].model || file.name.replace('.csv','');
+      document.getElementById('header-desc').textContent = `${modelName} · n=${ALL_NS.join('/')} · ${ALL_METHODS.join(' / ')}`;
+      document.getElementById('dgp-tag').textContent = modelName;
+      document.getElementById('csv-filename').textContent = file.name;
+      document.getElementById('csv-status').classList.add('visible');
+      render();
+    },
+    error: function(err) { alert('CSV 파싱 오류: ' + err.message); }
+  });
+}
+
+document.getElementById('csv-input').addEventListener('change', function(e) {
+  if (e.target.files[0]) loadCSV(e.target.files[0]);
+});
+const dropZone = document.getElementById('drop-zone');
+dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('drag-over'); });
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+dropZone.addEventListener('drop', e => {
+  e.preventDefault(); dropZone.classList.remove('drag-over');
+  const file = e.dataTransfer.files[0];
+  if (file && file.name.endsWith('.csv')) loadCSV(file);
+  else alert('.csv 파일만 지원합니다.');
+});
+
+// ── INIT ─────────────────────────────────────────────────────────────────────
+initFromData();
+render();
+</script>
+</body>
+</html>
