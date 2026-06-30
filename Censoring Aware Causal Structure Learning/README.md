@@ -55,6 +55,7 @@ This ensures that censored observations are appropriately accounted for during g
 
 # 3. Repository Structure
 
+```
 Censoring-Aware-Causal-Structure-Learning/
 
 ├── code/
@@ -64,6 +65,7 @@ Censoring-Aware-Causal-Structure-Learning/
 ├── Description_poster.pdf                # Project description / poster summary
 │
 └── README.Rmd
+```
 
 ---
 
